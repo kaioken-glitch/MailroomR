@@ -38,7 +38,22 @@ pub struct Workspace {
     pub allow_free_mail: bool,
 }
 
-fn default_bind() -> String { "127.0.0.1:8787".into() }
+fn default_bind() -> String {
+    if let Ok(bind) = std::env::var("MAILROOM_BIND") {
+        let bind = bind.trim();
+        if !bind.is_empty() {
+            return bind.to_string();
+        }
+    }
+    if let Ok(port) = std::env::var("PORT") {
+        let port = port.trim();
+        if !port.is_empty() {
+            return format!("0.0.0.0:{port}");
+        }
+    }
+    "127.0.0.1:8787".into()
+}
+
 fn default_database() -> String { "mailroom.db".into() }
 
 /// Lower-cased address, or None if it is not a plain `user@host.tld`.
@@ -57,6 +72,19 @@ impl Config {
     /// Parses, lower-cases and validates. A bad config stops the server.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Ok(bind) = std::env::var("MAILROOM_BIND") {
+            let bind = bind.trim();
+            if !bind.is_empty() {
+                config.bind = bind.to_string();
+            }
+        } else if config.bind == "127.0.0.1:8787" {
+            if let Ok(port) = std::env::var("PORT") {
+                let port = port.trim();
+                if !port.is_empty() {
+                    config.bind = format!("0.0.0.0:{port}");
+                }
+            }
+        }
         if config.workspaces.is_empty() { return Err("add at least one [[workspace]]".into()); }
         let (mut slugs, mut hosts) = (Vec::new(), Vec::new());
         for w in &mut config.workspaces {

@@ -12,10 +12,17 @@ use ui::screens::{compose, inbox, members, settings, signin, support};
 
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, App::view)
-        .scale_factor(|app: &App| match app.size { "Small" => 0.9, "Large" => 1.15, _ => 1.0 })
+        .scale_factor(|app: &App| match app.size {
+            "Small" => 0.9,
+            "Large" => 1.15,
+            _ => 1.0,
+        })
         .title("Mailroom")
         .theme(App::theme)
-        .settings(iced::Settings { default_text_size: 14.into(), ..Default::default() })
+        .settings(iced::Settings {
+            default_text_size: 14.into(),
+            ..Default::default()
+        })
         .font(include_bytes!("../assets/Inter_400Regular.ttf").as_slice())
         .font(include_bytes!("../assets/Inter_600SemiBold.ttf").as_slice())
         .default_font(iced::Font::with_name("Inter"))
@@ -24,7 +31,16 @@ fn main() -> iced::Result {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Screen { SignIn, MagicLink, Verify, Inbox, Support, Compose, Members, Settings }
+pub enum Screen {
+    SignIn,
+    MagicLink,
+    Verify,
+    Inbox,
+    Support,
+    Compose,
+    Members,
+    Settings,
+}
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -61,6 +77,7 @@ pub enum Message {
     CodeSent(Result<(), String>),
     VerifyCode,
     Verified(Result<(String, api::Me), String>),
+    Threads(Result<Vec<api::Thread>, String>),
     Server(String),
     Invites(Result<Vec<api::Invite>, String>),
     SignOut,
@@ -147,11 +164,11 @@ impl App {
             token: None,
             note_auth: String::new(),
             tab: 0,
-            snoozed: vec![5, 11],
-            mine: vec![0, 3, 6, 9],
+            snoozed: Vec::new(),
+            mine: Vec::new(),
             collapsed: false,
             settings_search: String::new(),
-            workspace: "Fieldnote".into(),
+            workspace: String::new(),
             compact: false,
             counts: true,
             size: "Default",
@@ -165,7 +182,7 @@ impl App {
             resolved: Vec::new(),
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
-            mail: domain::sample(),
+            mail: Vec::new(),
             selected: 0,
             unread_only: false,
             search: String::new(),
@@ -188,21 +205,21 @@ impl App {
         self.my_role == "Owner" || self.my_role == "Admin"
     }
 
-    /// Threads in a folder or label (placeholder assignments by sample index).
+    /// Threads in a folder or label derived from live `self.mail` state.
     pub fn in_folder(&self, folder: &str) -> Vec<usize> {
-        let fixed: &[usize] = match folder {
-            "Assigned to me" => return self.mine.clone(),
-            "Snoozed" => return self.snoozed.clone(),
-            "Unassigned" => return [1, 4, 7, 10].into_iter().filter(|i| !self.mine.contains(i)).collect(),
-            "Bug" => &[0, 2, 4, 6, 10],
-            "Billing" => &[1, 3, 7],
-            "Feature request" => &[5, 8],
-            "Onboarding" => &[9, 10],
-            "Account" => &[2],
-            "Resolved" => return (0..self.mail.len()).filter(|i| self.resolved.contains(i)).collect(),
-            _ => return (0..self.mail.len()).filter(|i| !self.resolved.contains(i)).collect(),
-        };
-        fixed.to_vec()
+        match folder {
+            "Assigned to me" => self.mine.iter().copied().filter(|&i| i < self.mail.len()).collect(),
+            "Snoozed" => self.snoozed.iter().copied().filter(|&i| i < self.mail.len()).collect(),
+            "Unassigned" => (0..self.mail.len())
+                .filter(|i| !self.mine.contains(i) && !self.resolved.contains(i))
+                .collect(),
+            "Resolved" => (0..self.mail.len())
+                .filter(|i| self.resolved.contains(i))
+                .collect(),
+            _ => (0..self.mail.len())
+                .filter(|i| !self.resolved.contains(i))
+                .collect(),
+        }
     }
 
     pub fn ids(&self) -> Vec<usize> {
@@ -229,15 +246,52 @@ impl App {
                 self.code.clear();
                 self.screen = Screen::Verify;
             }
-            Message::VerifyCode => return Task::perform(api::verify(self.server.clone(), self.email.clone(), self.code.clone()), Message::Verified),
+            Message::VerifyCode => {
+                return Task::perform(
+                    api::verify(self.server.clone(), self.email.clone(), self.code.clone()),
+                    Message::Verified,
+                );
+            }
             Message::Verified(Ok((token, me))) => {
-                self.token = Some(token);
+                self.token = Some(token.clone());
                 self.workspace = me.workspace;
                 self.my_role = me.role;
                 self.pending.clear();
+                self.mail.clear();
+                self.snoozed.clear();
+                self.mine.clear();
+                self.resolved.clear();
+                self.selected = 0;
                 self.invite_note.clear();
                 self.note_auth.clear();
                 self.screen = Screen::Support;
+                return Task::perform(api::threads(self.server.clone(), token), Message::Threads);
+            }
+            Message::Threads(Ok(list)) => {
+                self.mail = list
+                    .into_iter()
+                    .map(|t| domain::Mail {
+                        from: Box::leak(t.from.into_boxed_str()),
+                        company: Box::leak(t.company.into_boxed_str()),
+                        subject: Box::leak(t.subject.into_boxed_str()),
+                        body: Box::leak(t.body.into_boxed_str()),
+                        time: Box::leak(t.time.into_boxed_str()),
+                        unread: t.unread,
+                        verified: t.verified,
+                    })
+                    .collect();
+                if self.selected >= self.mail.len() {
+                    self.selected = 0;
+                }
+            }
+            Message::Threads(Err(e)) => {
+                if e == "Signed out" {
+                    self.token = None;
+                    self.mail.clear();
+                    self.pending.clear();
+                    self.screen = Screen::MagicLink;
+                    self.note_auth = e;
+                }
             }
             Message::CodeSent(Err(e)) | Message::Verified(Err(e)) => self.note_auth = e,
             Message::SignOut => {
@@ -246,8 +300,19 @@ impl App {
                     self.code.clear();
                     self.note_auth.clear();
                     self.pending.clear();
+                    self.mail.clear();
                     self.my_role.clear();
                     return Task::perform(api::logout(self.server.clone(), t), |_| Message::SignedOut);
+                }
+            }
+            Message::Go(Screen::Inbox) | Message::Go(Screen::Support) => {
+                let target = match message {
+                    Message::Go(s) => s,
+                    _ => Screen::Support,
+                };
+                self.screen = target;
+                if let Some(t) = self.token.clone() {
+                    return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
                 }
             }
             Message::Go(Screen::Members) => {
@@ -259,12 +324,18 @@ impl App {
             Message::Invite => {
                 if let Some(t) = self.token.clone() {
                     let email = self.invite.trim().to_string();
-                    return Task::perform(api::invite(self.server.clone(), t, email, self.invite_role), Message::Invites);
+                    return Task::perform(
+                        api::invite(self.server.clone(), t, email, self.invite_role),
+                        Message::Invites,
+                    );
                 }
             }
             Message::Revoke(i) => {
                 if let (Some(t), Some(p)) = (self.token.clone(), self.pending.get(i)) {
-                    return Task::perform(api::revoke(self.server.clone(), t, p.email.clone()), Message::Invites);
+                    return Task::perform(
+                        api::revoke(self.server.clone(), t, p.email.clone()),
+                        Message::Invites,
+                    );
                 }
             }
             Message::Invites(Ok(list)) => {
@@ -297,7 +368,9 @@ impl App {
                 }
             }
             Message::Resolve => match self.resolved.iter().position(|i| *i == self.selected) {
-                Some(p) => { self.resolved.remove(p); }
+                Some(p) => {
+                    self.resolved.remove(p);
+                }
                 None => self.resolved.push(self.selected),
             },
             Message::Go(s) => self.screen = s,
@@ -305,17 +378,30 @@ impl App {
             Message::Email(v) => self.email = v,
             Message::Code(v) => self.code = v.chars().filter(char::is_ascii_digit).take(6).collect(),
             Message::Open(i) => {
-                self.mail[i].unread = false;
+                if let Some(item) = self.mail.get_mut(i) {
+                    item.unread = false;
+                }
                 self.selected = i;
                 self.reply.clear();
                 self.screen = Screen::Support;
-                if !self.ids().contains(&i) { self.folder = "Inbox"; }
+                if !self.ids().contains(&i) {
+                    self.folder = "Inbox";
+                }
             }
             Message::Search(v) => self.search = v,
-            Message::UnreadOnly(v) => { self.unread_only = v; self.due = false; }
-            Message::DueSoon => { self.due = true; self.unread_only = false; }
+            Message::UnreadOnly(v) => {
+                self.unread_only = v;
+                self.due = false;
+            }
+            Message::DueSoon => {
+                self.due = true;
+                self.unread_only = false;
+            }
             Message::Sort => self.oldest = !self.oldest,
-            Message::Status(s) => { self.status = s; self.menu = false; }
+            Message::Status(s) => {
+                self.status = s;
+                self.menu = false;
+            }
             Message::Menu => self.menu = !self.menu,
             Message::Password(v) => self.password = v,
             Message::Reveal => self.reveal = !self.reveal,
@@ -332,7 +418,9 @@ impl App {
                 self.reply.clear();
                 if let Some(&i) = self.ids().first() {
                     self.selected = i;
-                    self.mail[i].unread = false;
+                    if let Some(item) = self.mail.get_mut(i) {
+                        item.unread = false;
+                    }
                 }
             }
             Message::Quiet(v) => self.quiet = v,
@@ -348,36 +436,63 @@ impl App {
                 self.body = text_editor::Content::new();
                 self.saved = false;
             }
-            Message::Tab(t) => { self.tab = t; self.settings_search.clear(); }
+            Message::Tab(t) => {
+                self.tab = t;
+                self.settings_search.clear();
+            }
             Message::ToggleSidebar => self.collapsed = !self.collapsed,
             Message::Snooze => match self.snoozed.iter().position(|&i| i == self.selected) {
-                Some(p) => { self.snoozed.remove(p); }
+                Some(p) => {
+                    self.snoozed.remove(p);
+                }
                 None => self.snoozed.push(self.selected),
             },
             Message::Assign => match self.mine.iter().position(|&i| i == self.selected) {
-                Some(p) => { self.mine.remove(p); }
+                Some(p) => {
+                    self.mine.remove(p);
+                }
                 None => self.mine.push(self.selected),
             },
-            Message::RequestCode | Message::CodeSent(_) | Message::VerifyCode | Message::Verified(_) | Message::SignOut | Message::SignedOut
-            | Message::Invite | Message::Revoke(_) | Message::Invites(_) => {}
+            Message::RequestCode
+            | Message::CodeSent(_)
+            | Message::VerifyCode
+            | Message::Verified(_)
+            | Message::Threads(_)
+            | Message::SignOut
+            | Message::SignedOut
+            | Message::Invite
+            | Message::Revoke(_)
+            | Message::Invites(_) => {}
             Message::Server(v) => self.server = v,
             Message::SettingsSearch(v) => self.settings_search = v,
             Message::Workspace(v) => self.workspace = v,
             Message::Compact(v) => self.compact = v,
             Message::Counts(v) => self.counts = v,
             Message::Size(v) => self.size = v,
-            Message::SavedReply => self.reply = "Thanks for the details. We are looking into it now.".into(),
-            Message::Reply(i) => {
-                self.to = self.mail[i].from.into();
-                self.subject = format!("Re: {}", self.mail[i].subject);
-                self.body = text_editor::Content::new();
-                self.saved = false;
-                self.screen = Screen::Compose;
+            Message::SavedReply => {
+                self.reply = "Thanks for the details. We are looking into it now.".into();
             }
-            Message::To(v) => { self.to = v; self.saved = false; }
-            Message::Subject(v) => { self.subject = v; self.saved = false; }
+            Message::Reply(i) => {
+                if let Some(item) = self.mail.get(i) {
+                    self.to = item.from.into();
+                    self.subject = format!("Re: {}", item.subject);
+                    self.body = text_editor::Content::new();
+                    self.saved = false;
+                    self.screen = Screen::Compose;
+                }
+            }
+            Message::To(v) => {
+                self.to = v;
+                self.saved = false;
+            }
+            Message::Subject(v) => {
+                self.subject = v;
+                self.saved = false;
+            }
             Message::Body(a) => {
-                if a.is_edit() { self.saved = false; }
+                if a.is_edit() {
+                    self.saved = false;
+                }
                 self.body.perform(a);
             }
             Message::SaveDraft => self.saved = true,
@@ -399,9 +514,19 @@ impl App {
             Screen::Members => members::view(self),
             Screen::Settings => settings::view(self),
         };
-        let layout = if self.collapsed && self.screen == Screen::Support { row![page] } else { row![ui::widgets::sidebar(self), page] };
-        if self.menu { iced::widget::stack![layout, ui::widgets::menu::menu(self)].into() } else { layout.into() }
+        let layout = if self.collapsed && self.screen == Screen::Support {
+            row![page]
+        } else {
+            row![ui::widgets::sidebar(self), page]
+        };
+        if self.menu {
+            iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
+        } else {
+            layout.into()
+        }
     }
 
-    fn theme(&self) -> iced::Theme { theme::colors::theme() }
+    fn theme(&self) -> iced::Theme {
+        theme::colors::theme()
+    }
 }

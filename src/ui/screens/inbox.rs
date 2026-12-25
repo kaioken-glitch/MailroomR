@@ -1,4 +1,4 @@
-use crate::theme::colors::{TEAL, bg, ink, muted, side};
+use crate::theme::colors::{bg, ink, muted, side, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -6,22 +6,73 @@ use iced::{Center, Color, Element, Fill};
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let unread = app.mail.iter().filter(|m| m.unread).count();
-    let top = row![icon(PANEL, muted()), bold("Inbox").size(16), space::horizontal(), text(format!("{} messages, {unread} unread", app.mail.len())).size(13).color(muted())]
-        .spacing(16).align_y(Center).height(56).padding([0, 20]);
-    let mut list = column![];
-    for (i, m) in app.mail.iter().enumerate() {
-        let dot = container(text(if m.unread { "●" } else { "" }).size(8).color(TEAL)).width(8);
-        let (mark, color) = if m.verified { ("Verified", TEAL) } else { ("Unverified", iced::color!(0xFBBF24)) };
-        let head = row![bold(m.from).size(13), icon(TAG, color), text(format!("{} · {mark}", m.company)).size(12).color(color), space::horizontal(), text(m.time).size(12).color(muted())]
-            .spacing(8).align_y(Center);
-        let preview = row![bold(m.subject).size(13).wrapping(text::Wrapping::None), text(m.body.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None)].spacing(8);
-        let line = row![dot, orb(m.from, 34), column![head, container(preview).width(Fill).clip(true)].spacing(4)].spacing(12).align_y(Center);
-        list = list
-            .push(button(line).width(Fill).height(60).padding([8, 8]).style(|_, s| button::Style {
-                background: (s == button::Status::Hovered).then_some(Color { a: 0.06, ..Color::WHITE }.into()), text_color: ink(), ..Default::default() })
-                .on_press(Message::Open(i)))
-            .push(divider());
-    }
-    let panel = column![top, divider(), scrollable(container(list).padding(iced::padding::right(12))).height(Fill)].width(Fill);
+    let top = row![
+        icon(PANEL, muted()),
+        bold("Inbox").size(16),
+        space::horizontal(),
+        text(format!("{} messages, {unread} unread", app.mail.len())).size(13).color(muted())
+    ]
+    .spacing(16)
+    .align_y(Center)
+    .height(56)
+    .padding([0, 20]);
+
+    let body: Element<'_, Message> = if app.mail.is_empty() {
+        container(
+            column![
+                bold("No messages yet").size(15),
+                text("Inbound threads from your API will appear here once mail arrives.")
+                    .size(13)
+                    .color(muted()),
+            ]
+            .spacing(6)
+            .align_x(Center),
+        )
+        .width(Fill)
+        .height(Fill)
+        .center_x(Fill)
+        .center_y(Fill)
+        .into()
+    } else {
+        let mut list = column![];
+        for (i, m) in app.mail.iter().enumerate() {
+            let dot = container(text(if m.unread { "•" } else { "" }).size(8).color(TEAL)).width(8);
+            let (mark, color) = if m.verified { ("Verified", TEAL) } else { ("Unverified", iced::color!(0xFBBF24)) };
+            let head = row![
+                bold(m.from).size(13),
+                icon(TAG, color),
+                text(format!("{} · {mark}", m.company)).size(12).color(color),
+                space::horizontal(),
+                text(m.time).size(12).color(muted())
+            ]
+            .spacing(8)
+            .align_y(Center);
+            let preview = row![
+                bold(m.subject).size(13).wrapping(text::Wrapping::None),
+                text(m.body.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None)
+            ]
+            .spacing(8);
+            let line = row![dot, orb(m.from, 34), column![head, container(preview).width(Fill).clip(true)].spacing(4)]
+                .spacing(12)
+                .align_y(Center);
+            list = list
+                .push(
+                    button(line)
+                        .width(Fill)
+                        .height(60)
+                        .padding([8, 8])
+                        .style(|_, s| button::Style {
+                            background: (s == button::Status::Hovered).then_some(Color { a: 0.06, ..Color::WHITE }.into()),
+                            text_color: ink(),
+                            ..Default::default()
+                        })
+                        .on_press(Message::Open(i)),
+                )
+                .push(divider());
+        }
+        scrollable(container(list).padding(iced::padding::right(12))).height(Fill).into()
+    };
+
+    let panel = column![top, divider(), body].width(Fill);
     container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
 }

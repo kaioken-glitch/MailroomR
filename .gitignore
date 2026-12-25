@@ -5,3 +5,5 @@ mailroom-server/.env
 *.db
 *.sqlite*
 deploy/private.toml
+
+assets/assets/

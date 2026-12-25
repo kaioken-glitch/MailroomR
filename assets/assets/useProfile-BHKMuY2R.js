@@ -1,2 +1,0 @@
-import{r as e,t}from"./queryClient-BzTrluOZ.js";import{t as n}from"./supabase-V_D3PGI3.js";import{G as r}from"./index-INb3IGo2.js";function i(){let{user:i}=r(),a=i?.id,{data:o,isPending:s}=e({queryKey:t.profile(a??``),enabled:!!a,staleTime:3e5,queryFn:async()=>{let{data:e,error:t}=await n.from(`profiles`).select(`username`).eq(`id`,a).maybeSingle();if(t)throw t;return{username:e?.username??null}}});return{username:o?.username??null,loading:!!a&&s}}export{i as t};
-//# sourceMappingURL=useProfile-BHKMuY2R.js.map

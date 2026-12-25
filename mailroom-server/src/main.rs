@@ -5,7 +5,12 @@ mod mail;
 #[cfg(test)]
 mod tests;
 
-use axum::{extract::State, http::{header::HOST, HeaderMap, StatusCode}, routing::{get, post}, Json, Router};
+use axum::{
+    extract::State,
+    http::{header::HOST, HeaderMap, StatusCode},
+    routing::{get, post},
+    Json, Router,
+};
 use config::{domain_of, free_mail, normalize, Config, Workspace};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -30,9 +35,22 @@ struct Check { email: String, code: String }
 #[derive(Deserialize)]
 struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
+struct Health { ok: bool, service: &'static str }
+#[derive(Serialize)]
 struct Me { workspace: String, email: String, role: &'static str, external: bool }
 #[derive(Serialize)]
 struct Invite { email: String, role: String, external: bool }
+#[derive(Serialize)]
+struct ThreadSummary {
+    id: i64,
+    from: String,
+    company: String,
+    subject: String,
+    body: String,
+    time: String,
+    unread: bool,
+    verified: bool,
+}
 
 const NOT_INVITED: Fail = (StatusCode::FORBIDDEN, "This address has no access to this workspace");
 
@@ -45,8 +63,12 @@ const TOO_MANY: Fail = (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try a
 
 /// Events of one kind in the last 24 hours, for one address or (email = None) a whole workspace.
 fn recent(db: &Connection, slug: &str, email: Option<&str>, kind: &str) -> Reply<i64> {
-    db.query_row("SELECT COUNT(*) FROM events WHERE workspace=?1 AND (?2 IS NULL OR email=?2) AND kind=?3 AND at>?4",
-        params![slug, email, kind, now() - 86_400], |r| r.get(0)).map_err(broken)
+    db.query_row(
+        "SELECT COUNT(*) FROM events WHERE workspace=?1 AND (?2 IS NULL OR email=?2) AND kind=?3 AND at>?4",
+        params![slug, email, kind, now() - 86_400],
+        |r| r.get(0),
+    )
+    .map_err(broken)
 }
 
 fn record(db: &Connection, slug: &str, email: &str, kind: &str) -> Reply<()> {
@@ -58,18 +80,25 @@ fn record(db: &Connection, slug: &str, email: &str, kind: &str) -> Reply<()> {
 /// Checks the limits and stores a new code. Returns the code to deliver.
 fn issue(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     role(db, w, email)?.ok_or(NOT_INVITED)?;
-    let last: Option<i64> = db.query_row("SELECT sent FROM codes WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email], |r| r.get(0))
-        .optional().map_err(broken)?;
+    let last: Option<i64> = db
+        .query_row("SELECT sent FROM codes WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email], |r| r.get(0))
+        .optional()
+        .map_err(broken)?;
     if last.is_some_and(|t| now() - t < 60) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "Wait a minute before asking again"));
     }
     if recent(db, &w.slug, Some(email), "code")? >= CODES_PER_DAY
         || recent(db, &w.slug, Some(email), "fail")? >= FAILS_PER_DAY
-        || recent(db, &w.slug, None, "code")? >= WORKSPACE_CODES_PER_DAY {
+        || recent(db, &w.slug, None, "code")? >= WORKSPACE_CODES_PER_DAY
+    {
         return Err(TOO_MANY);
     }
     let code = format!("{:06}", OsRng.gen_range(0..1_000_000));
-    db.execute("REPLACE INTO codes VALUES (?1,?2,?3,?4,0,?5)", params![w.slug, email, hash(&code), now() + 600, now()]).map_err(broken)?;
+    db.execute(
+        "REPLACE INTO codes VALUES (?1,?2,?3,?4,0,?5)",
+        params![w.slug, email, hash(&code), now() + 600, now()],
+    )
+    .map_err(broken)?;
     record(db, &w.slug, email, "code")?;
     Ok(code)
 }
@@ -79,31 +108,54 @@ fn redeem(db: &Connection, w: &Workspace, email: &str, code: &str) -> Reply<()> 
     if recent(db, &w.slug, Some(email), "fail")? >= FAILS_PER_DAY {
         return Err(TOO_MANY);
     }
-    let live = db.execute("UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email]).map_err(broken)?;
-    let ok = db.execute("DELETE FROM codes WHERE workspace=?1 AND email=?2 AND hash=?3 AND expires>?4 AND tries<=5",
-        params![w.slug, email, hash(code), now()]).map_err(broken)?;
-    if ok == 1 { return Ok(()); }
-    if live == 1 { record(db, &w.slug, email, "fail")?; }
+    let live = db
+        .execute("UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email])
+        .map_err(broken)?;
+    let ok = db
+        .execute(
+            "DELETE FROM codes WHERE workspace=?1 AND email=?2 AND hash=?3 AND expires>?4 AND tries<=5",
+            params![w.slug, email, hash(code), now()],
+        )
+        .map_err(broken)?;
+    if ok == 1 {
+        return Ok(());
+    }
+    if live == 1 {
+        record(db, &w.slug, email, "fail")?;
+    }
     Err((StatusCode::UNAUTHORIZED, "Wrong or expired code"))
 }
 
-fn now() -> i64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64) }
-fn hash(s: &str) -> String { Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect() }
-fn broken(_: rusqlite::Error) -> Fail { (StatusCode::INTERNAL_SERVER_ERROR, "Server error") }
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+fn hash(s: &str) -> String {
+    Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+fn broken(_: rusqlite::Error) -> Fail {
+    (StatusCode::INTERNAL_SERVER_ERROR, "Server error")
+}
 
 fn workspace<'a>(config: &'a Config, h: &HeaderMap) -> Reply<&'a Workspace> {
-    h.get(HOST).and_then(|v| v.to_str().ok()).and_then(|v| config.by_host(v))
+    h.get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| config.by_host(v))
         .ok_or((StatusCode::NOT_FOUND, "Unknown workspace address"))
 }
 
 /// The one access rule, used at sign-in and again on every signed-in request.
 fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static str>> {
     let company = domain_of(email) == w.domain;
-    if w.owners.iter().any(|o| o == email) { return Ok(Some("Owner")); }
-    if free_mail(email) && !w.allow_free_mail { return Ok(None); }
+    if w.owners.iter().any(|o| o == email) {
+        return Ok(Some("Owner"));
+    }
+    if free_mail(email) && !w.allow_free_mail {
+        return Ok(None);
+    }
     let invited: Option<String> = db
         .query_row("SELECT role FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get(0))
-        .optional().map_err(broken)?;
+        .optional()
+        .map_err(broken)?;
     Ok(match invited.as_deref() {
         Some("Admin") if company => Some("Admin"),
         Some(_) => Some("Member"),
@@ -114,15 +166,31 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
 
 fn open(path: &str) -> rusqlite::Result<Connection> {
     let db = Connection::open(path)?;
-    // v14 sessions and codes had no workspace, so they are dropped: everyone signs in again.
     if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
         db.execute_batch("DROP TABLE IF EXISTS codes; DROP TABLE IF EXISTS sessions; PRAGMA user_version=1;")?;
     }
-    db.execute_batch("CREATE TABLE IF NOT EXISTS codes(workspace TEXT, email TEXT, hash TEXT, expires INT, tries INT, sent INT, PRIMARY KEY(workspace,email));
-        CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, workspace TEXT, email TEXT, expires INT);
-        CREATE TABLE IF NOT EXISTS events(workspace TEXT, email TEXT, kind TEXT, at INT);
-        CREATE TABLE IF NOT EXISTS invites(workspace TEXT, email TEXT, role TEXT, PRIMARY KEY(workspace,email));")?;
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS codes(workspace TEXT, email TEXT, hash TEXT, expires INT, tries INT, sent INT, PRIMARY KEY(workspace,email));
+         CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, workspace TEXT, email TEXT, expires INT);
+         CREATE TABLE IF NOT EXISTS events(workspace TEXT, email TEXT, kind TEXT, at INT);
+         CREATE TABLE IF NOT EXISTS invites(workspace TEXT, email TEXT, role TEXT, PRIMARY KEY(workspace,email));
+         CREATE TABLE IF NOT EXISTS threads(
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             workspace TEXT NOT NULL,
+             sender TEXT NOT NULL,
+             company TEXT NOT NULL,
+             subject TEXT NOT NULL,
+             body TEXT NOT NULL,
+             sent_at TEXT NOT NULL,
+             unread INTEGER NOT NULL DEFAULT 1,
+             verified INTEGER NOT NULL DEFAULT 0
+         );",
+    )?;
     Ok(db)
+}
+
+async fn health() -> Json<Health> {
+    Json(Health { ok: true, service: "mailroom-server" })
 }
 
 async fn code(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply<String> {
@@ -131,13 +199,11 @@ async fn code(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply<S
     if free_mail(&email) && !w.allow_free_mail {
         return Err((StatusCode::BAD_REQUEST, "Use your company email"));
     }
-    // The lock is released before the email is sent.
     let code = issue(&app.db.lock().unwrap(), w, &email)?;
     let (mailer, slug, to) = (app.clone(), w.slug.clone(), email.clone());
     let sent = tokio::task::spawn_blocking(move || mailer.mailer.send_code(&slug, &to, &code)).await;
     if let Err(e) = sent.map_err(|e| e.to_string()).and_then(|r| r) {
         eprintln!("[{}] could not email {email}: {e}", w.slug);
-        // Drop the unsent code so the person can retry at once. The daily count still applies.
         app.db.lock().unwrap().execute("DELETE FROM codes WHERE workspace=?1 AND email=?2", [&w.slug, &email]).map_err(broken)?;
         return Err((StatusCode::BAD_GATEWAY, "Couldn't send the email. Try again shortly."));
     }
@@ -152,19 +218,34 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
     redeem(&db, w, &email, &check.code)?;
     role(&db, w, &email)?.ok_or(NOT_INVITED)?;
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
-    db.execute("INSERT INTO sessions VALUES (?1,?2,?3,?4)", params![hash(&token), w.slug, email, now() + 86_400]).map_err(broken)?;
+    db.execute(
+        "INSERT INTO sessions VALUES (?1,?2,?3,?4)",
+        params![hash(&token), w.slug, email, now() + 86_400],
+    )
+    .map_err(broken)?;
     Ok(token)
 }
 
 fn bearer(h: &HeaderMap) -> String {
-    hash(h.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or(""))
+    hash(
+        h.get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+            .unwrap_or(""),
+    )
 }
 
-/// The signed-in person, only if the token belongs to this workspace and access still holds.
 fn session(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
     let out = (StatusCode::UNAUTHORIZED, "Signed out");
-    let email: String = db.query_row("SELECT email FROM sessions WHERE hash=?1 AND workspace=?2 AND expires>?3",
-        params![bearer(h), w.slug, now()], |r| r.get(0)).optional().map_err(broken)?.ok_or(out)?;
+    let email: String = db
+        .query_row(
+            "SELECT email FROM sessions WHERE hash=?1 AND workspace=?2 AND expires>?3",
+            params![bearer(h), w.slug, now()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(broken)?
+        .ok_or(out)?;
     let role = role(db, w, &email)?.ok_or(out)?;
     let external = domain_of(&email) != w.domain;
     Ok(Me { workspace: w.slug.clone(), email, role, external })
@@ -180,25 +261,57 @@ async fn logout(State(app): Shared, h: HeaderMap) -> Reply<String> {
     Ok("bye".into())
 }
 
+async fn threads(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSummary>>> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let _me = session(&db, w, &h)?;
+    let mut stmt = db
+        .prepare(
+            "SELECT id, sender, company, subject, body, sent_at, unread, verified
+             FROM threads WHERE workspace=?1 ORDER BY id DESC",
+        )
+        .map_err(broken)?;
+    let rows = stmt
+        .query_map([&w.slug], |r| {
+            Ok(ThreadSummary {
+                id: r.get(0)?,
+                from: r.get(1)?,
+                company: r.get(2)?,
+                subject: r.get(3)?,
+                body: r.get(4)?,
+                time: r.get(5)?,
+                unread: r.get::<_, i64>(6)? != 0,
+                verified: r.get::<_, i64>(7)? != 0,
+            })
+        })
+        .map_err(broken)?;
+    Ok(Json(rows.collect::<rusqlite::Result<_>>().map_err(broken)?))
+}
+
 fn manager(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
     let me = session(db, w, h)?;
-    if me.role == "Member" { return Err((StatusCode::FORBIDDEN, "Only owners and admins manage invites")); }
+    if me.role == "Member" {
+        return Err((StatusCode::FORBIDDEN, "Only owners and admins manage invites"));
+    }
     Ok(me)
 }
 
 fn list(db: &Connection, w: &Workspace) -> Reply<Json<Vec<Invite>>> {
     let mut q = db.prepare("SELECT email, role FROM invites WHERE workspace=?1 ORDER BY email").map_err(broken)?;
-    let rows = q.query_map([&w.slug], |r| {
-        let email: String = r.get(0)?;
-        let external = domain_of(&email) != w.domain;
-        Ok(Invite { email, role: r.get(1)?, external })
-    }).map_err(broken)?;
+    let rows = q
+        .query_map([&w.slug], |r| {
+            let email: String = r.get(0)?;
+            let external = domain_of(&email) != w.domain;
+            Ok(Invite { email, role: r.get(1)?, external })
+        })
+        .map_err(broken)?;
     Ok(Json(rows.collect::<rusqlite::Result<_>>().map_err(broken)?))
 }
 
 fn invited_role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<String>> {
     db.query_row("SELECT role FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get(0))
-        .optional().map_err(broken)
+        .optional()
+        .map_err(broken)
 }
 
 async fn invites(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<Invite>>> {
@@ -237,8 +350,11 @@ async fn revoke(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply
     if me.role != "Owner" && invited_role(&db, w, &email)?.as_deref() == Some("Admin") {
         return Err((StatusCode::FORBIDDEN, "Only an owner can manage admins"));
     }
-    for sql in ["DELETE FROM invites WHERE workspace=?1 AND email=?2", "DELETE FROM codes WHERE workspace=?1 AND email=?2",
-        "DELETE FROM sessions WHERE workspace=?1 AND email=?2"] {
+    for sql in [
+        "DELETE FROM invites WHERE workspace=?1 AND email=?2",
+        "DELETE FROM codes WHERE workspace=?1 AND email=?2",
+        "DELETE FROM sessions WHERE workspace=?1 AND email=?2",
+    ] {
         db.execute(sql, [&w.slug, &email]).map_err(broken)?;
     }
     list(&db, w)
@@ -257,8 +373,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Sign-in codes: {}", mailer.describe());
     let db = Mutex::new(open(&config.database)?);
     let app = Router::new()
-        .route("/auth/code", post(code)).route("/auth/verify", post(verify)).route("/me", get(me))
-        .route("/auth/logout", post(logout)).route("/invites", get(invites).post(invite)).route("/invites/revoke", post(revoke))
+        .route("/health", get(health))
+        .route("/threads", get(threads))
+        .route("/auth/code", post(code))
+        .route("/auth/verify", post(verify))
+        .route("/me", get(me))
+        .route("/auth/logout", post(logout))
+        .route("/invites", get(invites).post(invite))
+        .route("/invites/revoke", post(revoke))
         .with_state(Arc::new(App { config, db, mailer }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");

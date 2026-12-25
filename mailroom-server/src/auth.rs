@@ -1,213 +1,94 @@
+use crate::config::{domain_of, free_mail, normalize, Config, Workspace};
+use crate::mail;
 use axum::{
-    extract::{Request, State},
-    http::{HeaderMap, StatusCode},
-    middleware::Next,
+    extract::State,
+    http::{header::HOST, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::HashMap,
-    sync::Arc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
-};
-use tokio::sync::RwLock;
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WorkspaceRole {
-    Owner,
-    Admin,
-    Member,
-}
-
-#[derive(Clone, Debug)]
-pub struct WorkspaceConfig {
-    pub slug: String,
-    pub domain: String,
-    pub hosts: Vec<String>,
-    pub owners: Vec<String>,
-    pub admins: Vec<String>,
-}
-
-impl Default for WorkspaceConfig {
-    fn default() -> Self {
-        Self {
-            slug: "acme".to_string(),
-            domain: "acme.co.ke".to_string(),
-            hosts: vec!["mailroom.acme.internal".to_string()],
-            owners: vec!["owner@acme.co.ke".to_string()],
-            admins: Vec::new(),
-        }
-    }
-}
-
-#[derive(Clone, Debug)]
-struct PendingCode {
-    code: String,
-    expires_at: Instant,
-    last_sent_at: Instant,
-    attempts: u8,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub struct AuthUser {
-    pub id: String,
-    pub email: String,
-    pub role: WorkspaceRole,
-    pub workspace: String,
-    pub domain: String,
-}
-
-#[derive(Clone, Debug)]
-struct SessionRecord {
-    user: AuthUser,
-    created_at: u64,
-    expires_at: u64,
-}
-
-#[derive(Clone)]
-pub struct AuthState {
-    pub workspace: WorkspaceConfig,
+pub struct AuthApp {
+    pub config: Config,
+    pub db: Mutex<Connection>,
+    pub mailer: mail::Mailer,
     pub http: reqwest::Client,
     pub supabase_url: Option<String>,
     pub supabase_anon_key: Option<String>,
-    pub postmark_token: Option<String>,
-    pub from_email: String,
-    pub mail_dry_run: bool,
-    pub code_ttl: Duration,
-    pub session_ttl_secs: u64,
-    codes: Arc<RwLock<HashMap<String, PendingCode>>>,
-    sessions: Arc<RwLock<HashMap<String, SessionRecord>>>,
 }
 
-impl AuthState {
-    pub fn from_env(workspace: WorkspaceConfig) -> Self {
-        let supabase_url = std::env::var("SUPABASE_URL")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let supabase_anon_key = std::env::var("SUPABASE_ANON_KEY")
-            .or_else(|_| std::env::var("SUPABASE_PUBLISHABLE_KEY"))
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let postmark_token = std::env::var("POSTMARK_SERVER_TOKEN")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let mail_dry_run = std::env::var("MAIL_DRY_RUN")
-            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-            .unwrap_or(true);
-        let from_email = std::env::var("MAIL_FROM")
-            .unwrap_or_else(|_| format!("noreply@{}", workspace.domain));
+pub type SharedAuth = State<Arc<AuthApp>>;
 
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .unwrap_or_default();
-
-        Self {
-            workspace,
-            http,
-            supabase_url,
-            supabase_anon_key,
-            postmark_token,
-            from_email,
-            mail_dry_run,
-            code_ttl: Duration::from_secs(600),
-            session_ttl_secs: 60 * 60 * 24 * 7,
-            codes: Arc::new(RwLock::new(HashMap::new())),
-            sessions: Arc::new(RwLock::new(HashMap::new())),
-        }
-    }
-
-    pub fn resolve_role(&self, email: &str) -> WorkspaceRole {
-        let e = email.trim().to_ascii_lowercase();
-        if self.workspace.owners.iter().any(|o| o.eq_ignore_ascii_case(&e)) {
-            WorkspaceRole::Owner
-        } else if self.workspace.admins.iter().any(|a| a.eq_ignore_ascii_case(&e)) {
-            WorkspaceRole::Admin
-        } else {
-            WorkspaceRole::Member
-        }
-    }
-
-    pub fn is_workspace_domain(&self, email: &str) -> bool {
-        let Some((_, domain)) = email.trim().rsplit_once('@') else {
-            return false;
-        };
-        domain.eq_ignore_ascii_case(&self.workspace.domain)
-    }
-}
+const NOT_INVITED: (StatusCode, &'static str) =
+    (StatusCode::FORBIDDEN, "This address has no access to this workspace");
+const CODES_PER_DAY: i64 = 10;
+const FAILS_PER_DAY: i64 = 15;
+const WORKSPACE_CODES_PER_DAY: i64 = 200;
+const TOO_MANY: (StatusCode, &'static str) =
+    (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again tomorrow.");
 
 #[derive(Serialize)]
 struct ErrorBody {
     error: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    detail: Option<String>,
+    message: &'static str,
 }
 
-pub struct AuthError {
-    status: StatusCode,
-    code: &'static str,
-    detail: Option<String>,
-}
+pub struct AuthFail(pub StatusCode, pub &'static str, pub &'static str);
 
-impl AuthError {
-    fn bad_request(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status: StatusCode::BAD_REQUEST, code, detail: Some(detail.into()) }
-    }
-    fn unauthorized(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status: StatusCode::UNAUTHORIZED, code, detail: Some(detail.into()) }
-    }
-    fn forbidden(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status: StatusCode::FORBIDDEN, code, detail: Some(detail.into()) }
-    }
-    fn too_many(code: &'static str, detail: impl Into<String>) -> Self {
-        Self { status: StatusCode::TOO_MANY_REQUESTS, code, detail: Some(detail.into()) }
-    }
-    fn service_unavailable(code: &'static str) -> Self {
-        Self { status: StatusCode::SERVICE_UNAVAILABLE, code, detail: None }
-    }
-    fn upstream(status: StatusCode, detail: impl Into<String>) -> Self {
-        Self { status, code: "upstream_error", detail: Some(detail.into()) }
-    }
-}
-
-impl IntoResponse for AuthError {
+impl IntoResponse for AuthFail {
     fn into_response(self) -> Response {
-        (self.status, Json(ErrorBody { error: self.code, detail: self.detail })).into_response()
+        (
+            self.0,
+            Json(ErrorBody {
+                error: self.1,
+                message: self.2,
+            }),
+        )
+            .into_response()
     }
 }
+
+type Reply<T> = Result<T, AuthFail>;
 
 #[derive(Deserialize)]
-pub struct CodeRequest {
+pub struct CodeReq {
     pub email: String,
 }
 
 #[derive(Deserialize)]
-pub struct VerifyCodeRequest {
+pub struct VerifyReq {
     pub email: String,
     pub code: String,
 }
 
 #[derive(Deserialize)]
-pub struct LoginRequest {
+pub struct LoginReq {
     pub email: String,
     pub password: String,
 }
 
 #[derive(Serialize)]
-pub struct SessionResponse {
-    pub access_token: String,
-    pub token_type: &'static str,
-    pub expires_in: u64,
-    pub user: AuthUser,
+pub struct MeUser {
+    pub workspace: String,
+    pub email: String,
+    pub role: &'static str,
+    pub external: bool,
 }
 
-pub fn router(state: AuthState) -> Router {
+#[derive(Serialize)]
+pub struct SessionOut {
+    pub access_token: String,
+    pub token_type: &'static str,
+    pub user: MeUser,
+}
+
+pub fn router(state: Arc<AuthApp>) -> Router {
     Router::new()
         .route("/auth/code", post(request_code))
         .route("/auth/verify", post(verify_code))
@@ -217,324 +98,399 @@ pub fn router(state: AuthState) -> Router {
         .with_state(state)
 }
 
-pub async fn require_auth_middleware(
-    State(state): State<AuthState>,
-    mut req: Request,
-    next: Next,
-) -> Result<Response, AuthError> {
-    let token = extract_bearer_token(req.headers())?;
-    let user = resolve_user_from_token(&state, token).await?;
-    req.extensions_mut().insert(user);
-    Ok(next.run(req).await)
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
-pub async fn request_code(
-    State(state): State<AuthState>,
-    Json(req): Json<CodeRequest>,
-) -> Result<(StatusCode, &'static str), AuthError> {
-    let email = normalize_email(&req.email)?;
-    if !state.is_workspace_domain(&email) {
-        return Err(AuthError::forbidden(
-            "domain_not_allowed",
-            format!("Only @{} addresses may sign in to {}", state.workspace.domain, state.workspace.slug),
+fn hash_str(s: &str) -> String {
+    Sha256::digest(s.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn broken(_: rusqlite::Error) -> AuthFail {
+    AuthFail(StatusCode::INTERNAL_SERVER_ERROR, "db_error", "Server error")
+}
+
+fn workspace<'a>(config: &'a Config, h: &HeaderMap) -> Reply<&'a Workspace> {
+    h.get(HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| config.by_host(v))
+        .ok_or(AuthFail(
+            StatusCode::NOT_FOUND,
+            "unknown_host",
+            "Unknown workspace address",
+        ))
+}
+
+fn bearer_hash(h: &HeaderMap) -> String {
+    let raw = h
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .unwrap_or("");
+    hash_str(raw.trim())
+}
+
+fn bearer_raw(h: &HeaderMap) -> Option<&str> {
+    h.get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static str>> {
+    let company = domain_of(email) == w.domain;
+    if w.owners.iter().any(|o| o == email) {
+        return Ok(Some("Owner"));
+    }
+    if free_mail(email) && !w.allow_free_mail {
+        return Ok(None);
+    }
+    let invited: Option<String> = db
+        .query_row(
+            "SELECT role FROM invites WHERE workspace=?1 AND email=?2",
+            [&w.slug, email],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(broken)?;
+
+    Ok(match invited.as_deref() {
+        Some("Admin") if company => Some("Admin"),
+        Some(_) => Some("Member"),
+        None if company || w.external.iter().any(|e| e == email) => Some("Member"),
+        None => None,
+    })
+}
+
+fn recent_events(db: &Connection, slug: &str, email: Option<&str>, kind: &str) -> Reply<i64> {
+    db.query_row(
+        "SELECT COUNT(*) FROM events WHERE workspace=?1 AND (?2 IS NULL OR email=?2) AND kind=?3 AND at>?4",
+        params![slug, email, kind, now() - 86_400],
+        |r| r.get(0),
+    )
+    .map_err(broken)
+}
+
+fn record_event(db: &Connection, slug: &str, email: &str, kind: &str) -> Reply<()> {
+    db.execute("DELETE FROM events WHERE at<=?1", [now() - 86_400])
+        .map_err(broken)?;
+    db.execute(
+        "INSERT INTO events VALUES (?1,?2,?3,?4)",
+        params![slug, email, kind, now()],
+    )
+    .map_err(broken)?;
+    Ok(())
+}
+
+fn issue_code(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
+    resolve_role(db, w, email)?.ok_or(AuthFail(
+        NOT_INVITED.0,
+        "not_invited",
+        NOT_INVITED.1,
+    ))?;
+
+    let last: Option<i64> = db
+        .query_row(
+            "SELECT sent FROM codes WHERE workspace=?1 AND email=?2",
+            [w.slug.as_str(), email],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(broken)?;
+    if last.is_some_and(|t| now() - t < 60) {
+        return Err(AuthFail(
+            StatusCode::TOO_MANY_REQUESTS,
+            "cooldown",
+            "Wait a minute before asking again",
         ));
     }
 
-    let now = Instant::now();
-    let code = generate_six_digit_code(&email, now);
-
+    if recent_events(db, &w.slug, Some(email), "code")? >= CODES_PER_DAY
+        || recent_events(db, &w.slug, Some(email), "fail")? >= FAILS_PER_DAY
+        || recent_events(db, &w.slug, None, "code")? >= WORKSPACE_CODES_PER_DAY
     {
-        let mut codes = state.codes.write().await;
-        if let Some(existing) = codes.get(&email) {
-            if now.duration_since(existing.last_sent_at) < Duration::from_secs(15) {
-                return Err(AuthError::too_many("rate_limited", "Wait before requesting another code"));
-            }
-        }
-        codes.insert(
-            email.clone(),
-            PendingCode {
-                code: code.clone(),
-                expires_at: now + state.code_ttl,
-                last_sent_at: now,
-                attempts: 0,
-            },
-        );
+        return Err(AuthFail(TOO_MANY.0, "rate_limited", TOO_MANY.1));
     }
 
-    deliver_code(&state, &email, &code).await?;
+    let code = format!("{:06}", OsRng.gen_range(0..1_000_000));
+    db.execute(
+        "REPLACE INTO codes VALUES (?1,?2,?3,?4,0,?5)",
+        params![w.slug, email, hash_str(&code), now() + 600, now()],
+    )
+    .map_err(broken)?;
+    record_event(db, &w.slug, email, "code")?;
+    Ok(code)
+}
+
+fn redeem_code(db: &Connection, w: &Workspace, email: &str, code: &str) -> Reply<()> {
+    if recent_events(db, &w.slug, Some(email), "fail")? >= FAILS_PER_DAY {
+        return Err(AuthFail(TOO_MANY.0, "rate_limited", TOO_MANY.1));
+    }
+    let live = db
+        .execute(
+            "UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2",
+            [w.slug.as_str(), email],
+        )
+        .map_err(broken)?;
+    let ok = db
+        .execute(
+            "DELETE FROM codes WHERE workspace=?1 AND email=?2 AND hash=?3 AND expires>?4 AND tries<=5",
+            params![w.slug, email, hash_str(code.trim()), now()],
+        )
+        .map_err(broken)?;
+    if ok == 1 {
+        return Ok(());
+    }
+    if live == 1 {
+        record_event(db, &w.slug, email, "fail")?;
+    }
+    Err(AuthFail(
+        StatusCode::UNAUTHORIZED,
+        "invalid_code",
+        "Wrong or expired code",
+    ))
+}
+
+async fn request_code(
+    State(app): SharedAuth,
+    h: HeaderMap,
+    Json(req): Json<CodeReq>,
+) -> Reply<(StatusCode, &'static str)> {
+    let w = workspace(&app.config, &h)?;
+    let email = normalize(&req.email).ok_or(AuthFail(
+        StatusCode::BAD_REQUEST,
+        "invalid_email",
+        "Enter a valid email address",
+    ))?;
+    if free_mail(&email) && !w.allow_free_mail {
+        return Err(AuthFail(
+            StatusCode::BAD_REQUEST,
+            "free_mail_blocked",
+            "Use your company email",
+        ));
+    }
+
+    let code = {
+        let db = app.db.lock().unwrap();
+        issue_code(&db, w, &email)?
+    };
+
+    let (mailer, slug, to) = (app.clone(), w.slug.clone(), email.clone());
+    let sent = tokio::task::spawn_blocking(move || mailer.mailer.send_code(&slug, &to, &code)).await;
+    if let Err(e) = sent.map_err(|e| e.to_string()).and_then(|r| r) {
+        tracing::error!(workspace = %w.slug, email = %email, error = %e, "failed to send sign-in code");
+        app.db
+            .lock()
+            .unwrap()
+            .execute(
+                "DELETE FROM codes WHERE workspace=?1 AND email=?2",
+                [&w.slug, &email],
+            )
+            .map_err(broken)?;
+        return Err(AuthFail(
+            StatusCode::BAD_GATEWAY,
+            "mail_failed",
+            "Couldn't send the email. Try again shortly.",
+        ));
+    }
+
     Ok((StatusCode::OK, "sent"))
 }
 
-pub async fn verify_code(
-    State(state): State<AuthState>,
-    Json(req): Json<VerifyCodeRequest>,
-) -> Result<Json<SessionResponse>, AuthError> {
-    let email = normalize_email(&req.email)?;
-    let submitted = req.code.trim();
-    if submitted.len() != 6 || !submitted.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(AuthError::bad_request("invalid_code", "Code must be 6 digits"));
-    }
+async fn verify_code(
+    State(app): SharedAuth,
+    h: HeaderMap,
+    Json(req): Json<VerifyReq>,
+) -> Reply<Json<SessionOut>> {
+    let w = workspace(&app.config, &h)?;
+    let email = normalize(&req.email).ok_or(AuthFail(
+        StatusCode::UNAUTHORIZED,
+        "invalid_code",
+        "Wrong or expired code",
+    ))?;
 
-    let now = Instant::now();
+    let role = {
+        let db = app.db.lock().unwrap();
+        redeem_code(&db, w, &email, &req.code)?;
+        resolve_role(&db, w, &email)?.ok_or(AuthFail(
+            NOT_INVITED.0,
+            "not_invited",
+            NOT_INVITED.1,
+        ))?
+    };
+
+    let token: String = OsRng
+        .sample_iter(&Alphanumeric)
+        .take(43)
+        .map(char::from)
+        .collect();
+
     {
-        let mut codes = state.codes.write().await;
-        let Some(entry) = codes.get_mut(&email) else {
-            return Err(AuthError::unauthorized("code_not_found", "No active code for this email"));
-        };
-        if now >= entry.expires_at {
-            codes.remove(&email);
-            return Err(AuthError::unauthorized("code_expired", "Sign-in code has expired"));
-        }
-        if entry.attempts >= 5 {
-            codes.remove(&email);
-            return Err(AuthError::too_many("too_many_attempts", "Too many invalid attempts"));
-        }
-        if !constant_time_eq(entry.code.as_bytes(), submitted.as_bytes()) {
-            entry.attempts += 1;
-            return Err(AuthError::unauthorized("invalid_code", "Incorrect sign-in code"));
-        }
-        codes.remove(&email);
+        let db = app.db.lock().unwrap();
+        db.execute(
+            "INSERT INTO sessions VALUES (?1,?2,?3,?4)",
+            params![hash_str(&token), w.slug, email, now() + 86_400],
+        )
+        .map_err(broken)?;
     }
 
-    let session = issue_local_session(&state, email).await;
-    Ok(Json(session))
+    Ok(Json(SessionOut {
+        access_token: token,
+        token_type: "Bearer",
+        user: MeUser {
+            workspace: w.slug.clone(),
+            email: email.clone(),
+            role,
+            external: domain_of(&email) != w.domain,
+        },
+    }))
 }
 
-pub async fn login(
-    State(state): State<AuthState>,
-    Json(req): Json<LoginRequest>,
-) -> Result<Json<serde_json::Value>, AuthError> {
-    let email = normalize_email(&req.email)?;
+async fn login(
+    State(app): SharedAuth,
+    h: HeaderMap,
+    Json(req): Json<LoginReq>,
+) -> Reply<Json<serde_json::Value>> {
+    let w = workspace(&app.config, &h)?;
+    let email = normalize(&req.email).ok_or(AuthFail(
+        StatusCode::BAD_REQUEST,
+        "invalid_email",
+        "Enter a valid email address",
+    ))?;
     if req.password.is_empty() {
-        return Err(AuthError::bad_request("missing_password", "Password is required"));
-    }
-    if !state.is_workspace_domain(&email) {
-        return Err(AuthError::forbidden(
-            "domain_not_allowed",
-            format!("Only @{} addresses may sign in", state.workspace.domain),
+        return Err(AuthFail(
+            StatusCode::BAD_REQUEST,
+            "missing_password",
+            "Password is required",
         ));
     }
 
-    let (Some(url), Some(key)) = (&state.supabase_url, &state.supabase_anon_key) else {
-        return Err(AuthError::service_unavailable("supabase_auth_unconfigured"));
+    let role = {
+        let db = app.db.lock().unwrap();
+        resolve_role(&db, w, &email)?.ok_or(AuthFail(
+            NOT_INVITED.0,
+            "not_invited",
+            NOT_INVITED.1,
+        ))?
+    };
+
+    let (Some(url), Some(key)) = (&app.supabase_url, &app.supabase_anon_key) else {
+        return Err(AuthFail(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "supabase_unconfigured",
+            "Password login is not configured on this server",
+        ));
     };
 
     let endpoint = format!("{}/auth/v1/token?grant_type=password", url.trim_end_matches('/'));
-    let resp = state
+    let resp = app
         .http
         .post(endpoint)
         .header("apikey", key)
         .json(&serde_json::json!({ "email": email, "password": req.password }))
         .send()
         .await
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
+        .map_err(|_| AuthFail(StatusCode::BAD_GATEWAY, "upstream_error", "Auth provider unreachable"))?;
 
     let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    let body_text = resp
+    let body = resp
         .text()
         .await
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
-
+        .map_err(|_| AuthFail(StatusCode::BAD_GATEWAY, "upstream_error", "Invalid auth response"))?;
     if !status.is_success() {
-        return Err(AuthError::upstream(status, body_text));
+        return Err(AuthFail(
+            StatusCode::UNAUTHORIZED,
+            "invalid_credentials",
+            "Invalid email or password",
+        ));
     }
 
-    let mut parsed: serde_json::Value = serde_json::from_str(&body_text)
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
-
-    if let Some(obj) = parsed.as_object_mut() {
+    let mut val: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| AuthFail(StatusCode::BAD_GATEWAY, "upstream_error", "Malformed auth JSON"))?;
+    if let Some(obj) = val.as_object_mut() {
         obj.insert(
             "workspace_user".to_string(),
-            serde_json::to_value(build_auth_user(&state, &email)).unwrap_or_default(),
+            serde_json::json!({
+                "workspace": w.slug,
+                "email": email,
+                "role": role,
+                "external": domain_of(&email) != w.domain,
+            }),
         );
     }
-
-    Ok(Json(parsed))
+    Ok(Json(val))
 }
 
-pub async fn me(
-    State(state): State<AuthState>,
-    headers: HeaderMap,
-) -> Result<Json<AuthUser>, AuthError> {
-    let token = extract_bearer_token(&headers)?;
-    let user = resolve_user_from_token(&state, token).await?;
-    Ok(Json(user))
-}
+async fn me(State(app): SharedAuth, h: HeaderMap) -> Reply<Json<MeUser>> {
+    let w = workspace(&app.config, &h)?;
+    let out = AuthFail(StatusCode::UNAUTHORIZED, "signed_out", "Signed out");
 
-pub async fn logout(
-    State(state): State<AuthState>,
-    headers: HeaderMap,
-) -> Result<(StatusCode, &'static str), AuthError> {
-    let token = extract_bearer_token(&headers)?;
-    state.sessions.write().await.remove(token);
-    Ok((StatusCode::OK, "logged_out"))
-}
-
-async fn deliver_code(state: &AuthState, email: &str, code: &str) -> Result<(), AuthError> {
-    if state.mail_dry_run || state.postmark_token.is_none() {
-        tracing::info!(
-            workspace = %state.workspace.slug,
-            email = %email,
-            code = %code,
-            "MAIL_DRY_RUN active; sign-in code generated"
-        );
-        return Ok(());
-    }
-
-    let token = state.postmark_token.as_deref().unwrap_or_default();
-    let resp = state
-        .http
-        .post("https://api.postmarkapp.com/email")
-        .header("X-Postmark-Server-Token", token)
-        .json(&serde_json::json!({
-            "From": state.from_email,
-            "To": email,
-            "Subject": format!("Your {} sign-in code", state.workspace.slug),
-            "TextBody": format!("Your Mailroom sign-in code is: {code}\nIt expires in 10 minutes."),
-            "MessageStream": "outbound"
-        }))
-        .send()
-        .await
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
-
-    if !resp.status().is_success() {
-        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let text = resp.text().await.unwrap_or_default();
-        return Err(AuthError::upstream(status, text));
-    }
-
-    Ok(())
-}
-
-async fn issue_local_session(state: &AuthState, email: String) -> SessionResponse {
-    let now = unix_now();
-    let expires_at = now + state.session_ttl_secs;
-    let token = format!("mr_{}_{}", now, generate_six_digit_code(&email, Instant::now()));
-    let user = build_auth_user(state, &email);
-
-    state.sessions.write().await.insert(
-        token.clone(),
-        SessionRecord {
-            user: user.clone(),
-            created_at: now,
-            expires_at,
-        },
-    );
-
-    SessionResponse {
-        access_token: token,
-        token_type: "Bearer",
-        expires_in: state.session_ttl_secs,
-        user,
-    }
-}
-
-async fn resolve_user_from_token(state: &AuthState, token: &str) -> Result<AuthUser, AuthError> {
-    let now = unix_now();
-    if let Some(session) = state.sessions.read().await.get(token).cloned() {
-        if session.expires_at > now {
-            return Ok(session.user);
-        }
-    }
-
-    let (Some(url), Some(key)) = (&state.supabase_url, &state.supabase_anon_key) else {
-        return Err(AuthError::unauthorized("invalid_token", "Session missing or expired"));
+    let local_email: Option<String> = {
+        let db = app.db.lock().unwrap();
+        db.query_row(
+            "SELECT email FROM sessions WHERE hash=?1 AND workspace=?2 AND expires>?3",
+            params![bearer_hash(&h), w.slug, now()],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(broken)?
     };
 
-    let endpoint = format!("{}/auth/v1/user", url.trim_end_matches('/'));
-    let resp = state
-        .http
-        .get(endpoint)
-        .header("apikey", key)
-        .bearer_auth(token)
-        .send()
-        .await
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let email = match local_email {
+        Some(e) => e,
+        None => {
+            let token = bearer_raw(&h).ok_or(out)?;
+            let (Some(url), Some(key)) = (&app.supabase_url, &app.supabase_anon_key) else {
+                return Err(AuthFail(StatusCode::UNAUTHORIZED, "signed_out", "Signed out"));
+            };
+            let endpoint = format!("{}/auth/v1/user", url.trim_end_matches('/'));
+            let resp = app
+                .http
+                .get(endpoint)
+                .header("apikey", key)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|_| AuthFail(StatusCode::BAD_GATEWAY, "upstream_error", "Auth provider unreachable"))?;
+            if !resp.status().is_success() {
+                return Err(AuthFail(StatusCode::UNAUTHORIZED, "invalid_token", "Signed out"));
+            }
+            let v: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|_| AuthFail(StatusCode::BAD_GATEWAY, "upstream_error", "Invalid user JSON"))?;
+            v["email"].as_str().unwrap_or_default().to_lowercase()
+        }
+    };
 
-    if !resp.status().is_success() {
-        return Err(AuthError::unauthorized("invalid_token", "Bearer token rejected"));
-    }
+    let role = {
+        let db = app.db.lock().unwrap();
+        resolve_role(&db, w, &email)?.ok_or(AuthFail(
+            StatusCode::UNAUTHORIZED,
+            "signed_out",
+            "Signed out",
+        ))?
+    };
 
-    let v: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| AuthError::upstream(StatusCode::BAD_GATEWAY, e.to_string()))?;
-    let email = v["email"].as_str().unwrap_or_default().to_ascii_lowercase();
-    if email.is_empty() || !state.is_workspace_domain(&email) {
-        return Err(AuthError::forbidden("domain_not_allowed", "Account outside workspace domain"));
-    }
-
-    let mut user = build_auth_user(state, &email);
-    if let Some(id) = v["id"].as_str() {
-        user.id = id.to_string();
-    }
-    Ok(user)
+    Ok(Json(MeUser {
+        workspace: w.slug.clone(),
+        email: email.clone(),
+        role,
+        external: domain_of(&email) != w.domain,
+    }))
 }
 
-fn build_auth_user(state: &AuthState, email: &str) -> AuthUser {
-    AuthUser {
-        id: format!("usr_{:x}", fnv1a_64(email.as_bytes())),
-        email: email.to_string(),
-        role: state.resolve_role(email),
-        workspace: state.workspace.slug.clone(),
-        domain: state.workspace.domain.clone(),
-    }
-}
-
-fn extract_bearer_token(headers: &HeaderMap) -> Result<&str, AuthError> {
-    let raw = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| AuthError::unauthorized("missing_authorization", "Sign in required"))?;
-    let token = raw
-        .strip_prefix("Bearer ")
-        .or_else(|| raw.strip_prefix("bearer "))
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| AuthError::unauthorized("invalid_authorization", "Expected Bearer token"))?;
-    Ok(token)
-}
-
-fn normalize_email(raw: &str) -> Result<String, AuthError> {
-    let email = raw.trim().to_ascii_lowercase();
-    if !email.contains('@') || email.starts_with('@') || email.ends_with('@') || email.contains(char::is_whitespace) {
-        return Err(AuthError::bad_request("invalid_email", "Enter a valid email address"));
-    }
-    Ok(email)
-}
-
-fn generate_six_digit_code(email: &str, now: Instant) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let seed = fnv1a_64(email.as_bytes()) ^ (nanos as u64) ^ (now.elapsed().as_nanos() as u64);
-    format!("{:06}", seed % 1_000_000)
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf29ce484222325_u64;
-    for b in bytes {
-        hash ^= *b as u64;
-        hash = hash.wrapping_mul(0x100000001b3);
-    }
-    hash
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0_u8;
-    for (x, y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
+async fn logout(State(app): SharedAuth, h: HeaderMap) -> Reply<(StatusCode, &'static str)> {
+    app.db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM sessions WHERE hash=?1", [bearer_hash(&h)])
+        .map_err(broken)?;
+    Ok((StatusCode::OK, "bye"))
 }

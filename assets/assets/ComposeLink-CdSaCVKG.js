@@ -1,2 +1,0 @@
-import{St as e}from"./index-INb3IGo2.js";import{t}from"./pen-line-BO2TTYIV.js";import{t as n}from"./jsx-runtime-DyZJNswf.js";var r={btn:`_btn_kgvl0_1`,fab:`_fab_kgvl0_12`,inline:`_inline_kgvl0_16`},i=n();function a(){return(0,i.jsxs)(i.Fragment,{children:[(0,i.jsxs)(e,{to:`/compose`,className:`${r.btn} ${r.inline}`,children:[(0,i.jsx)(t,{size:16,"aria-hidden":!0}),` New email`]}),(0,i.jsxs)(e,{to:`/compose`,className:`${r.btn} ${r.fab}`,children:[(0,i.jsx)(t,{size:18,"aria-hidden":!0}),` New email`]})]})}export{a as t};
-//# sourceMappingURL=ComposeLink-CdSaCVKG.js.map

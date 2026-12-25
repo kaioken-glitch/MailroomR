@@ -77,7 +77,7 @@ impl Config {
             if !bind.is_empty() {
                 config.bind = bind.to_string();
             }
-        } else if config.bind == "127.0.0.1:8787" {
+        } else {
             if let Ok(port) = std::env::var("PORT") {
                 let port = port.trim();
                 if !port.is_empty() {

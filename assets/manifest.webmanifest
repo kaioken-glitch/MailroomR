@@ -1,0 +1,20 @@
+{
+  "name": "Handy",
+  "short_name": "Handy",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f6fb",
+  "theme_color": "#2b4fd8",
+  "icons": [
+    {
+      "src": "/androidSfavico.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/androidMfavico.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

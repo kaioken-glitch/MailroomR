@@ -1,0 +1,2 @@
+import{tt as e}from"./index-INb3IGo2.js";var t={name:`at-sign`,size:24,node:[[`circle`,{cx:`12`,cy:`12`,r:`4`,key:`4exip2`}],[`path`,{d:`M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8`,key:`7n84p3`}]]};t.node;var n=e(t),r=/^[^\s@<>",;]+@[^\s@<>",;]+\.[^\s@<>",;]+$/;function i(e){let t=[],n=[];for(let i of e.split(/[\s,;]+/)){let e=i.trim();if(!e)continue;let a=e.toLowerCase();r.test(a)?t.includes(a)||t.push(a):n.push(e)}return{ok:t,bad:n}}export{n,i as t};
+//# sourceMappingURL=addresses-B80THWpd.js.map

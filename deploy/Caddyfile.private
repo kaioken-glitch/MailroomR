@@ -1,0 +1,7 @@
+mailroom.acme.internal {
+	# Replace with this machine's VPN or office-network IP, so nothing else is listening.
+	bind 192.168.100.3
+	# Certificate from Caddy's own authority. Each PC must trust its root.crt once.
+	tls internal
+	reverse_proxy 127.0.0.1:8787
+}

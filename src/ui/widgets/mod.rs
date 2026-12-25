@@ -1,0 +1,226 @@
+pub mod menu;
+use std::sync::LazyLock;
+use crate::theme::colors::{self, TEAL, ink, line, muted, side, surface, tint};
+use crate::theme::spacing::{BODY, TITLE};
+use crate::{App, Message, Screen};
+use iced::widget::{button, column, container, image, row, space, svg, text, text_input};
+use iced::{Center, Color, Element, Fill, Shadow, Theme, Vector};
+
+pub fn round(radius: f32, color: Color) -> iced::Border {
+    iced::Border { color, width: 1.0, radius: radius.into() }
+}
+
+fn lift() -> Shadow {
+    Shadow { color: Color::from_rgba(0.0, 0.0, 0.0, 0.10), offset: Vector::new(0.0, 2.0), blur_radius: 8.0 }
+}
+
+static LOGO: LazyLock<image::Handle> =
+    LazyLock::new(|| image::Handle::from_bytes(include_bytes!("../../../assets/logo.png").as_slice()));
+static ORBS: LazyLock<[image::Handle; 4]> = LazyLock::new(|| {
+    [
+        include_bytes!("../../../assets/orb0.png").as_slice(),
+        include_bytes!("../../../assets/orb1.png").as_slice(),
+        include_bytes!("../../../assets/orb2.png").as_slice(),
+        include_bytes!("../../../assets/orb3.png").as_slice(),
+    ]
+    .map(image::Handle::from_bytes)
+});
+
+pub fn logo<'a>(width: u32) -> Element<'a, Message> {
+    image(LOGO.clone()).width(width).into()
+}
+
+/// Line icons on a 24 px grid.
+pub fn icon<'a>(path: &str, color: Color) -> Element<'a, Message> {
+    let data = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="{path}"/></svg>"#);
+    svg(svg::Handle::from_memory(data.into_bytes()))
+        .width(16)
+        .height(16)
+        .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
+}
+
+pub const INBOX: &str = "M4 5h16v14H4zM4 13h5l1 3h4l1-3h5";
+pub const USER: &str = "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8M5 20a7 7 0 0 1 14 0";
+pub const CLOCK: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3 2";
+pub const CHECK: &str = "M5 12l4 4 10-10";
+pub const TAG: &str = "M4 4h8l8 8-8 8-8-8zM8 8h.01";
+pub const BELL: &str = "M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4";
+pub const MAIL: &str = "M4 6h16v12H4zM4 7l8 6 8-6";
+pub const SEARCH: &str = "M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14M16 16l5 5";
+pub const UP: &str = "M6 15l6-6 6 6";
+pub const DOWN: &str = "M6 9l6 6 6-6";
+pub const SEND: &str = "M21 4L3 11l7 3 3 7zM10 14l11-10";
+pub const PLUS: &str = "M12 5v14M5 12h14";
+pub const MINE: &str = "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 8a3 3 0 1 0 0 6 3 3 0 0 0 0-6M7 18q5-5 10 0";
+pub const DASHED: &str = "M10 3h4M18 5l2 3M21 11v3M19 18l-3 2M13 21h-3M6 19l-2-3M3 13v-3M5 6l3-2";
+pub const BUG: &str = "M8 9h8v6a4 4 0 0 1-8 0zM9 9a3 3 0 0 1 6 0M4 8l4 3M20 8l-4 3M3 14h5M16 14h5M5 20l4-3M19 20l-4-3M12 12v7";
+pub const CARD: &str = "M3 6h18v12H3zM3 10h18";
+pub const BULB: &str = "M9 15a6 6 0 1 1 6 0v3H9zM10 21h4";
+pub const CAP: &str = "M2 9l10-5 10 5-10 5zM6 11v5q6 4 12 0v-5";
+pub const KEY: &str = "M8 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8M11 12l9-9M16 7l3 3";
+pub const SORT: &str = "M8 4v16M4 8l4-4 4 4M16 20V4M12 16l4 4 4-4";
+pub const PANEL: &str = "M4 4h16v16H4zM14 4v16";
+pub const BOT: &str = "M5 9h14v10H5zM12 5v4M9 13v2M15 13v2";
+pub const ALERT: &str = "M4 4h16v16H4zM12 8v5M12 16h.01";
+
+/// Rounded row or button: tinted when selected or hovered.
+pub fn item(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: (active || status == button::Status::Hovered).then_some(tint().into()),
+        text_color: if active { TEAL } else { ink() },
+        border: round(10.0, Color::TRANSPARENT),
+        ..Default::default()
+    }
+}
+
+pub fn boxed(background: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(background.into()), border: round(radius, line()), ..Default::default() }
+}
+
+pub fn fill(color: Color) -> impl Fn(&Theme) -> container::Style {
+    move |_| container::Style { background: Some(color.into()), ..Default::default() }
+}
+
+/// Ghost pill that tints when hovered or selected.
+pub fn soft(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style {
+        background: (active || status == button::Status::Hovered).then_some(tint().into()),
+        text_color: if active { TEAL } else { ink() },
+        border: round(999.0, Color::TRANSPARENT),
+        ..Default::default()
+    }
+}
+
+pub fn field(theme: &Theme, status: text_input::Status) -> text_input::Style {
+    let focus = matches!(status, text_input::Status::Focused { .. });
+    text_input::Style {
+        background: surface().into(),
+        border: round(14.0, if focus { TEAL } else { line() }),
+        ..text_input::default(theme, status)
+    }
+}
+
+pub fn action<'a>(app: &App, label: &'a str, message: Message) -> button::Button<'a, Message> {
+    let s = app.spacing;
+    button(text(label).size(BODY).center())
+        .padding([s.best_friends(), s.friends()])
+        .on_press(message)
+        .style(|t, st| button::Style {
+            border: round(999.0, Color::TRANSPARENT),
+            shadow: lift(),
+            ..button::primary(t, st)
+        })
+}
+
+pub fn primary(_: &Theme, status: button::Status) -> button::Style {
+    let a = if status == button::Status::Disabled { 0.45 } else { 1.0 };
+    button::Style { background: Some(Color { a, ..TEAL }.into()), text_color: Color { a, ..Color::WHITE }, border: round(12.0, Color::TRANSPARENT), ..Default::default() }
+}
+
+pub fn bold<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {
+    text(value).font(iced::Font { weight: iced::font::Weight::Semibold, ..iced::Font::with_name("Inter") })
+}
+
+pub fn avatar<'a>(name: &str) -> Element<'a, Message> {
+    orb(name, 32)
+}
+
+pub fn orb<'a>(name: &str, size: u32) -> Element<'a, Message> {
+    let i = name.bytes().map(usize::from).sum::<usize>() % ORBS.len();
+    image(ORBS[i].clone()).width(size).height(size).into()
+}
+
+pub fn divider<'a>() -> Element<'a, Message> {
+    container("").width(Fill).height(1).style(fill(line())).into()
+}
+
+pub fn card<'a>(app: &App, content: impl Into<Element<'a, Message>>) -> container::Container<'a, Message> {
+    container(content)
+        .padding(app.spacing.casual_friends())
+        .width(Fill)
+        .style(|_| container::Style {
+            background: Some(surface().into()),
+            border: round(20.0, line()),
+            shadow: lift(),
+            ..Default::default()
+        })
+}
+
+pub fn chip<'a>(label: &str, count: usize, active: bool, message: Message) -> button::Button<'a, Message> {
+    button(text(format!("{label}  {count}")).size(14))
+        .padding([8, 16])
+        .style(soft(active))
+        .on_press(message)
+}
+
+pub fn stat<'a>(app: &App, value: usize, label: &'a str) -> Element<'a, Message> {
+    card(app, column![bold(value.to_string()).size(TITLE), text(label).size(14).color(muted())]).into()
+}
+
+pub fn banner<'a>(message: String) -> Element<'a, Message> {
+    container(text(message).color(TEAL))
+        .padding([8, 16])
+        .width(Fill)
+        .style(|_| container::Style { background: Some(tint().into()), border: round(14.0, Color::TRANSPARENT), ..Default::default() })
+        .into()
+}
+
+pub fn empty<'a>(title: &'a str, hint: &'a str) -> Element<'a, Message> {
+    container(column![bold(title), text(hint).size(14).color(muted())].spacing(8).align_x(Center))
+        .center_x(Fill)
+        .padding(24)
+        .into()
+}
+
+pub fn sidebar(app: &App) -> Element<'_, Message> {
+    let row_of = |path: &str, label: &'static str, count: usize, screen: Option<Screen>| {
+        let active = match screen {
+            Some(Screen::Support) | None => app.screen == Screen::Support && app.folder == label,
+            _ => screen == Some(app.screen),
+        };
+        let color = if active { TEAL } else { muted() };
+        let badge = if count > 0 && app.counts { count.to_string() } else { String::new() };
+        button(row![icon(path, color), text(label).size(13), space::horizontal(), text(badge).size(12).color(color)].spacing(10).align_y(Center))
+            .width(Fill).padding([6, 8]).style(item(active)).on_press(match screen {
+                Some(Screen::Support) | None => Message::Folder(label),
+                Some(s) => Message::Go(s),
+            })
+    };
+    let heading = |label| container(row![text(label).size(12).color(muted()), icon(DOWN, muted())].spacing(4).align_y(Center)).padding(iced::padding::all(8).top(16));
+    let brand = container(row![logo(120), space::horizontal()].align_y(Center)).padding([4, 8]);
+    let nav = column![
+        row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
+        row_of(MINE, "Assigned to me", app.in_folder("Assigned to me").len(), None),
+        row_of(DASHED, "Unassigned", app.in_folder("Unassigned").len(), None),
+        row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
+        row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
+        heading("Labels"),
+        row_of(BUG, "Bug", app.in_folder("Bug").len(), None),
+        row_of(CARD, "Billing", app.in_folder("Billing").len(), None),
+        row_of(BULB, "Feature request", app.in_folder("Feature request").len(), None),
+        row_of(CAP, "Onboarding", app.in_folder("Onboarding").len(), None),
+        row_of(KEY, "Account", app.in_folder("Account").len(), None),
+        heading("Team"),
+        row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
+        row_of(SEND, "Compose", 0, Some(Screen::Compose)),
+        row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
+    ]
+    .spacing(2);
+    let who = column![bold("Hannah Walsh").size(13), text(menu::STATUSES[app.status]).size(12).color(muted())];
+    let me = button(row![menu::face("Hannah Walsh", app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
+        .width(Fill).padding(8).style(item(app.menu)).on_press(Message::Menu);
+
+    container(column![brand, iced::widget::scrollable(nav).height(Fill), me].spacing(8))
+        .padding(8).width(224).height(Fill).style(fill(side())).into()
+}
+
+/// Every screen: title, then content, with the same outer padding.
+pub fn page<'a>(app: &App, title: &'a str, content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let s = app.spacing;
+    container(column![bold(title).size(TITLE), content.into()].spacing(s.casual_friends()))
+        .padding(s.casual_friends())
+        .width(Fill)
+        .height(Fill)
+        .into()
+}

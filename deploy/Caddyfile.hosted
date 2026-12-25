@@ -1,0 +1,4 @@
+# Public certificates are obtained automatically. Needs DNS pointing here and ports 80/443 open.
+acme.mailroom.com.de {
+	reverse_proxy 127.0.0.1:8787
+}

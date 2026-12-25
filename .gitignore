@@ -1,0 +1,7 @@
+target/
+**/target/
+.env
+mailroom-server/.env
+*.db
+*.sqlite*
+deploy/private.toml

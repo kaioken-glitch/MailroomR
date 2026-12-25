@@ -3,7 +3,7 @@ bind = "0.0.0.0:8787"
 allow_plain_http = true
 database = "mailroom.db"
 # Verified Postmark sender. The token goes in POSTMARK_SERVER_TOKEN, never in this file.
-mail_from = "signin@mailroom.com.de"
+mail_from = "support@in.mailroom.com.de"
 
 [[workspace]]
 slug = "mailroom"

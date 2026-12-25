@@ -38,20 +38,31 @@ pub struct Workspace {
     pub allow_free_mail: bool,
 }
 
-fn default_bind() -> String {
+fn env_bind_override() -> Option<String> {
     if let Ok(bind) = std::env::var("MAILROOM_BIND") {
         let bind = bind.trim();
         if !bind.is_empty() {
-            return bind.to_string();
+            return Some(bind.to_string());
         }
     }
     if let Ok(port) = std::env::var("PORT") {
         let port = port.trim();
         if !port.is_empty() {
-            return format!("0.0.0.0:{port}");
+            return Some(format!("0.0.0.0:{port}"));
         }
     }
-    "127.0.0.1:8787".into()
+    None
+}
+
+fn is_loopback_bind(bind: &str) -> bool {
+    let host = bind.rsplit_once(':').map_or(bind, |(h, _)| h)
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+fn default_bind() -> String {
+    env_bind_override().unwrap_or_else(|| "127.0.0.1:8787".into())
 }
 
 fn default_database() -> String { "mailroom.db".into() }
@@ -72,18 +83,17 @@ impl Config {
     /// Parses, lower-cases and validates. A bad config stops the server.
     pub fn parse(text: &str) -> Result<Self, String> {
         let mut config: Config = toml::from_str(text).map_err(|e| e.to_string())?;
-        if let Ok(bind) = std::env::var("MAILROOM_BIND") {
-            let bind = bind.trim();
-            if !bind.is_empty() {
-                config.bind = bind.to_string();
+        if let Some(bind) = env_bind_override() {
+            config.bind = bind;
+        }
+        if let Ok(val) = std::env::var("MAILROOM_ALLOW_PLAIN_HTTP") {
+            match val.trim().to_lowercase().as_str() {
+                "1" | "true" | "yes" => config.allow_plain_http = true,
+                "0" | "false" | "no" => config.allow_plain_http = false,
+                _ => {}
             }
-        } else {
-            if let Ok(port) = std::env::var("PORT") {
-                let port = port.trim();
-                if !port.is_empty() {
-                    config.bind = format!("0.0.0.0:{port}");
-                }
-            }
+        } else if !is_loopback_bind(&config.bind) && std::env::var("PORT").is_ok() {
+            config.allow_plain_http = true;
         }
         if config.workspaces.is_empty() { return Err("add at least one [[workspace]]".into()); }
         let (mut slugs, mut hosts) = (Vec::new(), Vec::new());

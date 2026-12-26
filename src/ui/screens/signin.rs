@@ -17,6 +17,10 @@ fn input<'a>(hint: &str, value: &str) -> text_input::TextInput<'a, Message> {
     text_input(hint, value).padding([12, 16]).style(field)
 }
 
+fn google<'a>() -> Element<'a, Message> {
+    button(bold("Continue with Google").center()).width(Fill).padding(12).style(soft(true)).on_press(Message::Google).into()
+}
+
 fn wide<'a>(label: &'a str, to: Option<Message>) -> Element<'a, Message> {
     button(bold(label).center()).width(Fill).padding(12).style(primary).on_press_maybe(to).into()
 }
@@ -31,7 +35,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     match app.screen {
         Screen::MagicLink => card(
             column![heading("Sign in to Mailroom", "Get a sign-in code by email."), email("Work email"), server(), text(&app.note_auth).size(13).color(muted()),
-                wide("Email me a code", ok.then_some(Message::RequestCode)), divider(),
+                wide("Email me a code", ok.then_some(Message::RequestCode)), google(), divider(),
                 container(text("By continuing, you agree to the Terms and Privacy Policy.").size(13).color(muted())).center_x(Fill)]
             .spacing(16),
             400,
@@ -61,6 +65,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => {
             let form = column![logo(100), heading("Sign in to Mailroom", "Pick up where your team left off."), email("Work email"), server(),
                 wide("Email me a code", ok.then_some(Message::RequestCode)),
+                google(),
                 text(&app.note_auth).size(13).color(muted())]
             .spacing(16)
             .width(336);

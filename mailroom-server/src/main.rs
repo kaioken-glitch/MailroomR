@@ -1,6 +1,7 @@
 //! Sign-in server. Speaks plain HTTP and is meant to sit on loopback behind a TLS proxy.
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod config;
+mod google;
 mod mail;
 #[cfg(test)]
 mod tests;
@@ -23,6 +24,7 @@ struct App {
     config: Config,
     db: Mutex<Connection>,
     mailer: mail::Mailer,
+    google: Option<google::Google>,
 }
 type Shared = State<Arc<App>>;
 type Fail = (StatusCode, &'static str);
@@ -32,6 +34,8 @@ type Reply<T> = Result<T, Fail>;
 struct Ask { email: String }
 #[derive(Deserialize)]
 struct Check { email: String, code: String }
+#[derive(Deserialize)]
+struct GoogleCode { code: String, verifier: String, redirect_uri: String }
 #[derive(Deserialize)]
 struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
@@ -235,6 +239,10 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
     let db = app.db.lock().unwrap();
     redeem(&db, w, &email, &check.code)?;
     role(&db, w, &email)?.ok_or(NOT_INVITED)?;
+    start_session(&db, w, &email)
+}
+
+fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
     db.execute(
         "INSERT INTO sessions VALUES (?1,?2,?3,?4)",
@@ -242,6 +250,34 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
     )
     .map_err(broken)?;
     Ok(token)
+}
+
+const NO_GOOGLE: Fail = (StatusCode::SERVICE_UNAVAILABLE, "Google sign-in is not set up on this server");
+
+/// The public client ID the app needs to open Google's sign-in page.
+async fn google_id(State(app): Shared) -> Reply<String> {
+    app.google.as_ref().map(|g| g.client_id.clone()).ok_or(NO_GOOGLE)
+}
+
+async fn google_sign_in(State(app): Shared, h: HeaderMap, Json(g): Json<GoogleCode>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let google = app.google.clone().ok_or(NO_GOOGLE)?;
+    let failed = (StatusCode::UNAUTHORIZED, "Google sign-in failed");
+    if !g.redirect_uri.starts_with("http://127.0.0.1:") {
+        return Err(failed);
+    }
+    let email = tokio::task::spawn_blocking(move || google.email(&g.code, &g.verifier, &g.redirect_uri, now()))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r)
+        .map_err(|e| {
+            eprintln!("[{}] Google sign-in failed: {e}", w.slug);
+            failed
+        })?;
+    let email = normalize(&email).ok_or(failed)?;
+    let db = app.db.lock().unwrap();
+    role(&db, w, &email)?.ok_or(NOT_INVITED)?;
+    start_session(&db, w, &email)
 }
 
 fn bearer(h: &HeaderMap) -> String {
@@ -393,17 +429,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("MAIL_DRY_RUN=true is only allowed when bound to 127.0.0.1".into());
     }
     println!("Sign-in codes: {}", mailer.describe());
+    let google = google::Google::from_env();
+    println!("Google sign-in: {}", if google.is_some() { "on" } else { "off" });
     let db = Mutex::new(open(&config.database)?);
     let app = Router::new()
         .route("/health", get(health))
         .route("/threads", get(threads))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
+        .route("/auth/google", get(google_id).post(google_sign_in))
         .route("/me", get(me))
         .route("/auth/logout", post(logout))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer }));
+        .with_state(Arc::new(App { config, db, mailer, google }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     axum::serve(listener, app).await?;

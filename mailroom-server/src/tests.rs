@@ -150,3 +150,21 @@ fn provider_requests_and_replies() {
     let e = fake_send(Resend, "429 Too Many Requests", r#"{"name":"daily_quota_exceeded","echo":"secret-key 123456"}"#).0.unwrap_err();
     assert!(e.contains("daily_quota_exceeded") && !e.contains("secret-key") && !e.contains("123456"));
 }
+
+#[test]
+fn google_claims_are_checked() {
+    use serde_json::json;
+    let check = |c| google::verified_email(&c, "app", 100);
+    let ok = json!({"iss":"https://accounts.google.com","aud":"app","exp":200,"email":"A@gmail.com","email_verified":true});
+    assert_eq!(check(ok.clone()).unwrap(), "a@gmail.com");
+    for (key, value) in [("aud", json!("other")), ("exp", json!(50)), ("iss", json!("evil")),
+        ("email_verified", json!(false)), ("email", json!("a@acme.co.ke"))] {
+        let mut c = ok.clone();
+        c[key] = value;
+        assert!(check(c).is_err(), "{key}");
+    }
+    let mut hosted = ok.clone();
+    hosted["email"] = json!("a@acme.co.ke");
+    hosted["hd"] = json!("acme.co.ke");
+    assert!(check(hosted).is_ok());
+}

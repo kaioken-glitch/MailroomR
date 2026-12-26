@@ -75,6 +75,7 @@ pub enum Message {
     RequestCode,
     CodeSent(Result<(), String>),
     VerifyCode,
+    Google,
     Verified(Result<(String, api::Me), String>),
     Threads(Result<Vec<api::Thread>, String>),
     Server(String),
@@ -250,7 +251,17 @@ impl App {
                     Message::Verified,
                 );
             }
+            Message::Google => match api::check(&self.server) {
+                Ok(server) => {
+                    api::save(&server);
+                    self.server = server.clone();
+                    self.note_auth = "Finish signing in in your browser...".into();
+                    return Task::perform(api::google(server), Message::Verified);
+                }
+                Err(e) => self.note_auth = e,
+            },
             Message::Verified(Ok((token, me))) => {
+                self.email = me.email;
                 self.token = Some(token.clone());
                 self.workspace = me.workspace;
                 self.my_role = me.role;
@@ -450,6 +461,7 @@ impl App {
             Message::RequestCode
             | Message::CodeSent(_)
             | Message::VerifyCode
+            | Message::Google
             | Message::Verified(_)
             | Message::Threads(_)
             | Message::SignOut

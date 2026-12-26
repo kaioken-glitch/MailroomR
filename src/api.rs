@@ -1,5 +1,11 @@
 //! Calls to the sign-in server. HTTPS everywhere; plain HTTP only to this machine.
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
+use std::process::Command;
+use std::time::{Duration, Instant};
 use ureq::serde_json::Value;
 
 pub const LOCAL: &str = "http://127.0.0.1:8787";
@@ -11,6 +17,7 @@ const DEFAULT: &str = match option_env!("MAILROOM_DEFAULT_SERVER") {
 
 #[derive(Debug, Clone)]
 pub struct Me {
+    pub email: String,
     pub workspace: String,
     pub role: String,
 }
@@ -79,7 +86,7 @@ pub fn save(server: &str) {
 }
 
 fn request(method: &str, server: &str, path: &str, token: Option<&str>) -> ureq::Request {
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(std::time::Duration::from_secs(10)).build();
+    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build();
     let req = agent.request(method, &format!("{server}{path}"));
     match token {
         Some(t) => req.set("authorization", &format!("Bearer {t}")),
@@ -123,8 +130,84 @@ pub async fn code(server: String, email: String) -> Result<(), String> {
 
 pub async fn verify(server: String, email: String, code: String) -> Result<(String, Me), String> {
     let token = read(request("POST", &server, "/auth/verify", None).send_json(ureq::json!({ "email": email, "code": code })))?;
-    let me = json(read(request("GET", &server, "/me", Some(&token)).call())?)?;
-    Ok((token, Me { workspace: text(&me, "workspace"), role: text(&me, "role") }))
+    signed_in(&server, token)
+}
+
+fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
+    let me = json(read(request("GET", server, "/me", Some(&token)).call())?)?;
+    Ok((token, Me { email: text(&me, "email"), workspace: text(&me, "workspace"), role: text(&me, "role") }))
+}
+
+/// Opens Google in the browser and waits, off the UI threads, for it to come back.
+pub async fn google(server: String) -> Result<(String, Me), String> {
+    let (done, wait) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(google_flow(&server));
+    });
+    wait.await.map_err(|_| "Google sign-in stopped".to_string())?
+}
+
+fn random() -> String {
+    URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>())
+}
+
+fn google_flow(server: &str) -> Result<(String, Me), String> {
+    let client_id = read(request("GET", server, "/auth/google", None).call())?;
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| e.to_string())?.port());
+    let (state, verifier) = (random(), random());
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    // Every value here is URL-safe except the redirect address.
+    let encoded = redirect.replace(':', "%3A").replace('/', "%2F");
+    open_browser(&format!(
+        "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id={client_id}&redirect_uri={encoded}\
+         &scope=openid%20email&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=select_account"
+    ))?;
+    let code = wait_for_code(&listener, &state)?;
+    let body = ureq::json!({ "code": code, "verifier": verifier, "redirect_uri": redirect });
+    let token = read(request("POST", server, "/auth/google", None).send_json(body))?;
+    signed_in(server, token)
+}
+
+fn open_browser(url: &str) -> Result<(), String> {
+    let (program, args): (&str, &[&str]) = if cfg!(windows) {
+        ("rundll32", &["url.dll,FileProtocolHandler"])
+    } else if cfg!(target_os = "macos") {
+        ("open", &[])
+    } else {
+        ("xdg-open", &[])
+    };
+    Command::new(program).args(args).arg(url).spawn().map(|_| ()).map_err(|e| format!("Couldn't open the browser: {e}"))
+}
+
+/// The `code` from a request line like `GET /?state=..&code=.. HTTP/1.1`, if the state is ours.
+fn code_from(line: &str, state: &str) -> Option<String> {
+    let query = line.split_whitespace().nth(1)?.split_once('?')?.1;
+    let get = |key: &str| query.split('&').find_map(|p| p.split_once('=').filter(|(k, _)| *k == key).map(|(_, v)| v));
+    (get("state")? == state).then_some(())?;
+    Some(get("code")?.replace("%2F", "/").replace("%2f", "/"))
+}
+
+fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> {
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let until = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < until {
+        let Ok((mut stream, _)) = listener.accept() else {
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut line = String::new();
+        let _ = BufReader::new(&stream).read_line(&mut line);
+        let code = code_from(&line, state);
+        let page = if code.is_some() { "Return to Mailroom. You can close this tab." } else { "Sign-in was not completed." };
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}", page.len());
+        if let Some(code) = code {
+            return Ok(code);
+        }
+    }
+    Err("Google sign-in timed out".into())
 }
 
 pub async fn logout(server: String, token: String) {
@@ -165,6 +248,13 @@ pub async fn threads(server: String, token: String) -> Result<Vec<Thread>, Strin
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn google_callback_must_match_state() {
+        assert_eq!(super::code_from("GET /?state=abc&code=4%2F0x HTTP/1.1", "abc").as_deref(), Some("4/0x"));
+        assert!(super::code_from("GET /?state=zzz&code=1 HTTP/1.1", "abc").is_none());
+        assert!(super::code_from("GET /favicon.ico HTTP/1.1", "abc").is_none());
+    }
+
     #[test]
     fn only_https_leaves_this_machine() {
         for ok in ["https://acme.example.com/", "http://127.0.0.1:8787", "http://localhost", "https://10.0.0.5:8443"] {

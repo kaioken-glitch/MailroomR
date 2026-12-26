@@ -6,3 +6,6 @@ edition = "2024"
 [dependencies]
 ureq = { version = "2", features = ["json", "native-certs"] }
 iced = { version = "0.14", features = ["image", "svg"] }
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"

@@ -2,6 +2,7 @@
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod config;
 mod google;
+mod inbound;
 mod mail;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,8 @@ struct App {
     db: Mutex<Connection>,
     mailer: mail::Mailer,
     google: Option<google::Google>,
+    /// "user:password" the mail webhook must present.
+    inbound: Option<String>,
 }
 type Shared = State<Arc<App>>;
 type Fail = (StatusCode, &'static str);
@@ -203,7 +206,21 @@ fn open(path: &str) -> rusqlite::Result<Connection> {
              verified INTEGER NOT NULL DEFAULT 0
          );",
     )?;
+    // Columns added for inbound mail.
+    let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='recipient'", [], |r| r.get(0))?;
+    if has == 0 {
+        db.execute_batch(
+            "ALTER TABLE threads ADD COLUMN recipient TEXT NOT NULL DEFAULT '';
+             ALTER TABLE threads ADD COLUMN message_id TEXT;",
+        )?;
+    }
+    db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS threads_message ON threads(workspace, message_id);")?;
     Ok(db)
+}
+
+/// Personal mail is private. Shared addresses are open to everyone on the company domain.
+fn visible(w: &Workspace, me: &Me, recipient: &str) -> bool {
+    recipient == me.email || (!me.external && w.shared.iter().any(|s| s == recipient))
 }
 
 async fn health() -> Json<Health> {
@@ -318,16 +335,16 @@ async fn logout(State(app): Shared, h: HeaderMap) -> Reply<String> {
 async fn threads(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSummary>>> {
     let w = workspace(&app.config, &h)?;
     let db = app.db.lock().unwrap();
-    let _me = session(&db, w, &h)?;
+    let me = session(&db, w, &h)?;
     let mut stmt = db
         .prepare(
-            "SELECT id, sender, company, subject, body, sent_at, unread, verified
+            "SELECT id, sender, company, subject, body, sent_at, unread, verified, recipient
              FROM threads WHERE workspace=?1 ORDER BY id DESC",
         )
         .map_err(broken)?;
     let rows = stmt
         .query_map([&w.slug], |r| {
-            Ok(ThreadSummary {
+            let thread = ThreadSummary {
                 id: r.get(0)?,
                 from: r.get(1)?,
                 company: r.get(2)?,
@@ -336,10 +353,12 @@ async fn threads(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSumma
                 time: r.get(5)?,
                 unread: r.get::<_, i64>(6)? != 0,
                 verified: r.get::<_, i64>(7)? != 0,
-            })
+            };
+            Ok((r.get::<_, String>(8)?, thread))
         })
         .map_err(broken)?;
-    Ok(Json(rows.collect::<rusqlite::Result<_>>().map_err(broken)?))
+    let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>().map_err(broken)?;
+    Ok(Json(rows.into_iter().filter(|(to, _)| visible(w, &me, to)).map(|(_, t)| t).collect()))
 }
 
 fn manager(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
@@ -431,10 +450,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Sign-in codes: {}", mailer.describe());
     let google = google::Google::from_env();
     println!("Google sign-in: {}", if google.is_some() { "on" } else { "off" });
+    let inbound = inbound::credentials()?;
+    println!("Inbound mail: {}", if inbound.is_some() { "on" } else { "off" });
     let db = Mutex::new(open(&config.database)?);
     let app = Router::new()
         .route("/health", get(health))
         .route("/threads", get(threads))
+        .route("/webhooks/postmark/inbound", post(inbound::receive))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
         .route("/auth/google", get(google_id).post(google_sign_in))
@@ -442,7 +464,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/logout", post(logout))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer, google }));
+        .with_state(Arc::new(App { config, db, mailer, google, inbound }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     axum::serve(listener, app).await?;

@@ -168,3 +168,53 @@ fn google_claims_are_checked() {
     hosted["hd"] = json!("acme.co.ke");
     assert!(check(hosted).is_ok());
 }
+
+#[test]
+fn smtp_settings_fail_closed() {
+    use mail::Mailer;
+    let try_it = |host: &str, port: &str, pass: &str| {
+        Mailer::smtp(host, port, "u".into(), pass.into(), Some("a@mail.example".into()))
+    };
+    assert!(try_it("smtp.example.com", "", "p").is_ok());
+    assert!(try_it("smtp.example.com", "465", "p").is_ok());
+    assert!(try_it("", "587", "p").is_err());
+    assert!(try_it("smtp.example.com", "abc", "p").is_err());
+    assert!(try_it("smtp.example.com", "587", "").is_err());
+}
+
+#[test]
+fn inbound_mail_is_private_and_skips_sign_in_codes() {
+    let c = Config::parse(TOML).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = open(":memory:").unwrap();
+    let mail = |id: &str, from: &str, to: &str| inbound::Mail {
+        message_id: id.into(),
+        from_full: inbound::Address { email: from.into(), name: String::new() },
+        original_recipient: to.into(),
+        html_body: "<style>x{}</style><p>Hi &amp; bye</p>".into(),
+        ..Default::default()
+    };
+    let save = |m| inbound::store(&db, w, Some("signin@mail.example"), &m).unwrap();
+    assert!(save(mail("1", "x@other.com", "Boss+tag@acme.co.ke")));
+    assert!(save(mail("1", "x@other.com", "boss@acme.co.ke")));
+    assert!(!save(mail("2", "SignIn@mail.example", "boss@acme.co.ke")));
+    assert!(!save(mail("3", "x@other.com", "boss@elsewhere.com")));
+    let (count, to, body): (i64, String, String) = db
+        .query_row("SELECT COUNT(*), recipient, body FROM threads", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    assert_eq!((count, to.as_str(), body.as_str()), (1, "boss@acme.co.ke", "Hi & bye"));
+    let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false };
+    assert!(visible(w, &me("boss@acme.co.ke"), &to));
+    assert!(!visible(w, &me("a@acme.co.ke"), &to));
+}
+
+#[test]
+fn only_postmarks_own_verdict_counts() {
+    let h = |name: &str, value: &str| inbound::Header { name: name.into(), value: value.into() };
+    let spf = h("Received-SPF", "Pass (ok) envelope-from=\"a@other.com\";");
+    assert!(inbound::verified(std::slice::from_ref(&spf), "x@other.com"));
+    assert!(!inbound::verified(std::slice::from_ref(&spf), "x@bank.com"));
+    assert!(inbound::verified(&[h("X-Spam-Tests", "A,DKIM_VALID_AU")], "x@bank.com"));
+    // A line the sender wrote into their own message sits below its Received trail.
+    assert!(!inbound::verified(&[h("Received", "from evil by mx"), h("X-Spam-Tests", "DKIM_VALID_AU")], "x@bank.com"));
+}

@@ -36,6 +36,9 @@ pub struct Workspace {
     /// Lets this workspace invite (never auto-admit) free mail addresses.
     #[serde(default)]
     pub allow_free_mail: bool,
+    /// Addresses whose mail everyone on the company domain can read, e.g. support@.
+    #[serde(default)]
+    pub shared: Vec<String>,
 }
 
 fn env_bind_override() -> Option<String> {
@@ -108,6 +111,11 @@ impl Config {
                 *h = h.trim().to_lowercase();
                 if hosts.contains(h) { return Err(format!("host '{h}' is listed twice")); }
                 hosts.push(h.clone());
+            }
+            for e in &mut w.shared {
+                *e = normalize(e)
+                    .filter(|e| domain_of(e) == w.domain)
+                    .ok_or_else(|| format!("{}: shared address '{e}' must be on {}", w.slug, w.domain))?;
             }
             for e in w.owners.iter_mut().chain(&mut w.external) {
                 *e = normalize(e).ok_or_else(|| format!("{}: bad address '{e}'", w.slug))?;

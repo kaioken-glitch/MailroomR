@@ -14,3 +14,4 @@ external = []
 
 external = ["lightningcyranus@gmail.com"]
 allow_free_mail = true
+shared = ["support@in.mailroom.com.de"]

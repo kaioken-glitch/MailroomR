@@ -7,7 +7,7 @@ mail_from = "signin@mailroom.com.de"
 [[workspace]]
 slug = "acme"
 hosts = ["127.0.0.1", "localhost"]
-domain = "acme.co.ke"
-owners = ["amina@acme.co.ke"]     # change to your own address
+domain = "in.mailroom.com.de"
+owners = ["satori@in.mailroom.com.de"]
 external = []                      # e.g. ["contractor@partner.co.ke"]
 # allow_free_mail = true           # permits inviting gmail etc. Off by default.

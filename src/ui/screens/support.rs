@@ -20,7 +20,7 @@ fn trust(company: &str, verified: bool) -> Element<'_, Message> {
 }
 
 fn said<'a>(name: &'a str, company: &'a str, verified: bool, note: bool, time: &'a str, body: &'a str) -> Element<'a, Message> {
-    let badge: Element<'a, Message> = if verified { trust(company, true) } else if company.starts_with("Not sent") { text(company).size(12).color(AMBER).into() } else { trust(company, false) };
+    let badge: Element<'a, Message> = if verified { trust(company, true) } else if company.starts_with("Note") { text(company).size(12).color(AMBER).into() } else { trust(company, false) };
     let mut head = row![bold(name).size(13), badge].spacing(8).align_y(Center);
     if note {
         head = head.push(label(CARD, "Internal note", AMBER));
@@ -57,12 +57,12 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         let name = if app.selected == i { TEAL } else { ink() };
         let lines = column![
-            row![bold(m.from).size(13).color(name), space::horizontal(), text(m.time).size(12).color(muted())],
-            container(text(m.subject).size(13).color(ink()).wrapping(text::Wrapping::None)).width(Fill).clip(true),
-            trust(m.company, m.verified),
+            row![bold(m.from.as_str()).size(13).color(name), space::horizontal(), text(m.time.as_str()).size(12).color(muted())],
+            container(text(m.subject.as_str()).size(13).color(ink()).wrapping(text::Wrapping::None)).width(Fill).clip(true),
+            trust(&m.company, m.verified),
         ]
         .spacing(4);
-        list = list.push(button(row![orb(m.from, 28), lines].spacing(10)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(app.selected == i)).on_press(Message::Open(i)));
+        list = list.push(button(row![orb(&m.from, 28), lines].spacing(10)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(app.selected == i)).on_press(Message::Open(i)));
     }
     let search = container(
         row![
@@ -98,15 +98,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let prev = at.and_then(|a| a.checked_sub(1)).map_or(i, |a| ids[a]);
     let next = at.and_then(|a| ids.get(a + 1)).copied().unwrap_or(i);
     let step = |path: &str, to: usize| button(icon(path, muted())).padding(6).style(item(false)).on_press(Message::Open(to));
-    let done = app.resolved.contains(&i);
+    let done = app.resolved.contains(&m.id);
     let primary = |_: &iced::Theme, _| button::Style { background: Some(TEAL.into()), text_color: Color::WHITE, border: round(999.0, TEAL), ..Default::default() };
     let toolbar = row![
         step(UP, prev),
         step(DOWN, next),
         text(at.map_or_else(|| format!("Moved out of {}", app.folder), |a| format!("{} of {}", a + 1, ids.len()))).size(12).color(muted()),
         space::horizontal(),
-        drop(orb(app.display_name(), 16), if app.mine.contains(&i) { "You" } else { "Assign" }, Message::Assign),
-        drop(icon(CLOCK, ink()), if app.snoozed.contains(&i) { "Unsnooze" } else { "Snooze" }, Message::Snooze),
+        drop(orb(app.display_name(), 16), if app.mine.contains(&m.id) { "You" } else { "Assign" }, Message::Assign),
+        drop(icon(CLOCK, ink()), if app.snoozed.contains(&m.id) { "Unsnooze" } else { "Snooze" }, Message::Snooze),
         button(row![icon(CHECK, Color::WHITE), bold(if done { "Reopen" } else { "Resolve" }).size(13)].spacing(6).align_y(Center)).padding([7, 14]).style(primary).on_press(Message::Resolve),
         button(icon(PANEL, muted())).style(soft(false)).on_press(Message::ToggleSidebar),
     ]
@@ -116,18 +116,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .padding([0, 16]);
 
     let badges = row![label(MAIL, "Email", muted())].spacing(16).align_y(Center);
-    let mut thread = column![said(m.from, m.company, m.verified, false, m.time, m.body)].spacing(24);
-    for (_, note, body) in app.sent.iter().filter(|s| s.0 == i) {
-        thread = thread.push(said(app.display_name(), "Not sent: kept on this PC", false, *note, "now", body));
+    let mut thread = column![said(&m.from, &m.company, m.verified, false, &m.time, &m.body)].spacing(24);
+    for (_, body) in app.notes.iter().filter(|s| s.0 == m.id) {
+        thread = thread.push(said(app.display_name(), "Note: kept on this PC", false, true, "now", body));
     }
-    let title = column![bold(m.subject).size(20), badges].spacing(8);
+    let title = column![bold(m.subject.as_str()).size(20), badges].spacing(8);
 
     let mode = |value, note| button(text(value).size(13)).padding([4, 12]).style(soft(app.note == note)).on_press(Message::NoteMode(note));
     let modes = container(row![mode("Reply", false), mode("Internal note", true)]).padding(3).style(boxed(surface(), 999.0));
     let key = |k| container(text(k).size(11).color(muted())).padding([2, 6]).style(boxed(surface(), 6.0));
     let hint = if app.note { "Add an internal note".to_string() } else { format!("Write a reply to {}", m.from.split(' ').next().unwrap_or("")) };
     let composer = column![
-        row![modes, space::horizontal(), text(format!("To {} at {}", m.from, m.company)).size(12).color(muted())].align_y(Center),
+        row![modes, space::horizontal(), text(if app.note || app.send_note.is_empty() { format!("To {}", m.company) } else { app.send_note.clone() }).size(12).color(muted())].align_y(Center),
         text_input(&hint, &app.reply).size(14).on_input(Message::ReplyText).on_submit(Message::Send).padding([16, 4])
             .style(|t, st| text_input::Style { background: Color::TRANSPARENT.into(), border: iced::Border::default(), ..field(t, st) }),
         row![

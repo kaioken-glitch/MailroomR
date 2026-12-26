@@ -39,6 +39,12 @@ pub struct Workspace {
     /// Addresses whose mail everyone on the company domain can read, e.g. support@.
     #[serde(default)]
     pub shared: Vec<String>,
+    /// Works like a public mail service: every account gets a private address on `domain`.
+    #[serde(default)]
+    pub personal: bool,
+    /// With `personal`, lets anyone sign up. Otherwise only `external` and invited addresses.
+    #[serde(default)]
+    pub open_signup: bool,
 }
 
 fn env_bind_override() -> Option<String> {
@@ -119,7 +125,7 @@ impl Config {
             }
             for e in w.owners.iter_mut().chain(&mut w.external) {
                 *e = normalize(e).ok_or_else(|| format!("{}: bad address '{e}'", w.slug))?;
-                if free_mail(e) && !w.allow_free_mail {
+                if free_mail(e) && !w.allow_free_mail && !w.personal {
                     return Err(format!("{}: '{e}' is a free mail address; set allow_free_mail = true to permit it", w.slug));
                 }
             }

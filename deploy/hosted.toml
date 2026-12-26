@@ -12,5 +12,6 @@ domain = "in.mailroom.com.de"
 owners = ["satori@in.mailroom.com.de"]
 allow_free_mail = true
 shared = ["support@in.mailroom.com.de"]
-external = ["lightnincyranus@gmail.com"]
+external = ["lightnincyranus@gmail.com", "mburugeorge692@gmail.com"]
 allow_free_mail = true
+personal=true

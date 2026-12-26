@@ -1,10 +1,12 @@
 pub struct Mail {
-    pub company: &'static str,
+    /// The server's ID. Marks are kept by ID so that new mail can't shift them.
+    pub id: i64,
+    pub company: String,
     pub verified: bool,
-    pub from: &'static str,
-    pub subject: &'static str,
-    pub body: &'static str,
-    pub time: &'static str,
+    pub from: String,
+    pub subject: String,
+    pub body: String,
+    pub time: String,
     pub unread: bool,
 }
 

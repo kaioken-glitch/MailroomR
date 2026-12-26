@@ -203,7 +203,7 @@ fn inbound_mail_is_private_and_skips_sign_in_codes() {
         .query_row("SELECT COUNT(*), recipient, body FROM threads", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap();
     assert_eq!((count, to.as_str(), body.as_str()), (1, "boss@acme.co.ke", "Hi & bye"));
-    let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false };
+    let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false, mailbox: email.into(), personal: false };
     assert!(visible(w, &me("boss@acme.co.ke"), &to));
     assert!(!visible(w, &me("a@acme.co.ke"), &to));
 }
@@ -217,4 +217,27 @@ fn only_postmarks_own_verdict_counts() {
     assert!(inbound::verified(&[h("X-Spam-Tests", "A,DKIM_VALID_AU")], "x@bank.com"));
     // A line the sender wrote into their own message sits below its Received trail.
     assert!(!inbound::verified(&[h("Received", "from evil by mx"), h("X-Spam-Tests", "DKIM_VALID_AU")], "x@bank.com"));
+}
+
+#[test]
+fn personal_mode_gives_private_addresses_and_delivers_locally() {
+    let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = open(":memory:").unwrap();
+    let account = |email: &str| {
+        let mailbox = personal::mailbox(&db, w, email).unwrap();
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }
+    };
+    let ann = account("ann@gmail.com");
+    let other = account("ann@yahoo.com");
+    assert_eq!((ann.mailbox.as_str(), other.mailbox.as_str()), ("ann@acme.co.ke", "ann2@acme.co.ke"));
+    assert_ne!(account("support@gmail.com").mailbox, "support@acme.co.ke");
+    assert!(role(&db, w, "new@gmail.com").unwrap().is_some());
+    assert!(role(&db, w, "intruder@acme.co.ke").unwrap().is_none());
+    let message = |to: &str| personal::Outgoing { to: to.into(), subject: "Hi".into(), body: "Hello".into() };
+    assert!(!personal::prepare(&db, w, &ann, message("ann2@acme.co.ke")).unwrap().1);
+    assert!(personal::prepare(&db, w, &ann, message("x@elsewhere.com")).unwrap().1);
+    assert!(personal::prepare(&db, w, &ann, message("nobody@acme.co.ke")).is_err());
+    let to: String = db.query_row("SELECT recipient FROM threads", [], |r| r.get(0)).unwrap();
+    assert!(visible(w, &other, &to) && !visible(w, &ann, &to));
 }

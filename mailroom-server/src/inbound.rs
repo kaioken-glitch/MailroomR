@@ -94,6 +94,10 @@ pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mai
     // user+tag@domain is user@domain.
     let user = recipient.split(['+', '@']).next().unwrap_or_default();
     let recipient = format!("{user}@{}", w.domain);
+    // Don't hold mail for an address nobody has yet: whoever claimed it later would see it.
+    if w.personal && !super::personal::exists(db, w, &recipient)? {
+        return Ok(false);
+    }
     let Some(sender) = normalize(&mail.from_full.email) else { return Ok(false) };
     // Never put our own sign-in codes in an inbox.
     if mail.message_id.is_empty() || mail_from.is_some_and(|f| f.eq_ignore_ascii_case(&sender)) {

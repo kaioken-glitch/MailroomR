@@ -198,9 +198,11 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         heading("Team"),
         row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
         row_of(SEND, "Compose", 0, Some(Screen::Compose)),
-        row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
+        row_of(CHECK, "Sent", 0, Some(Screen::Sent)),
     ]
     .spacing(2);
+    // A personal service has no team to manage.
+    let nav = if app.personal { nav } else { nav.push(row_of(USER, "Members", app.pending.len(), Some(Screen::Members))) };
     let who = column![bold(app.display_name()).size(13), text(menu::STATUSES[app.status]).size(12).color(muted())];
     let me = button(row![menu::face(app.display_name(), app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
         .width(Fill).padding(8).style(item(app.menu)).on_press(Message::Menu);

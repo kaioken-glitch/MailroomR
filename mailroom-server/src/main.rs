@@ -4,6 +4,7 @@ mod config;
 mod google;
 mod inbound;
 mod mail;
+mod personal;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +45,7 @@ struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
 struct Health { ok: bool, service: &'static str }
 #[derive(Serialize)]
-struct Me { workspace: String, email: String, role: &'static str, external: bool }
+struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool }
 #[derive(Serialize)]
 struct Invite { email: String, role: String, external: bool }
 #[derive(Serialize)]
@@ -169,6 +170,16 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
     if w.owners.iter().any(|o| o == email) {
         return Ok(Some("Owner"));
     }
+    if w.personal {
+        // Company-domain addresses are handed out here, so only owners may sign in with one.
+        if company {
+            return Ok(None);
+        }
+        let known = w.open_signup || w.external.iter().any(|e| e == email)
+            || db.query_row("SELECT COUNT(*) FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get::<_, i64>(0))
+                .map_err(broken)? > 0;
+        return Ok(known.then_some("Member"));
+    }
     if free_mail(email) && !w.allow_free_mail {
         return Ok(None);
     }
@@ -204,7 +215,9 @@ fn open(path: &str) -> rusqlite::Result<Connection> {
              sent_at TEXT NOT NULL,
              unread INTEGER NOT NULL DEFAULT 1,
              verified INTEGER NOT NULL DEFAULT 0
-         );",
+         );
+         CREATE TABLE IF NOT EXISTS mailboxes(workspace TEXT, email TEXT, handle TEXT, PRIMARY KEY(workspace,email), UNIQUE(workspace,handle));
+         CREATE TABLE IF NOT EXISTS sent(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, owner TEXT, recipient TEXT, subject TEXT, body TEXT, at INT);",
     )?;
     // Columns added for inbound mail.
     let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='recipient'", [], |r| r.get(0))?;
@@ -220,7 +233,7 @@ fn open(path: &str) -> rusqlite::Result<Connection> {
 
 /// Personal mail is private. Shared addresses are open to everyone on the company domain.
 fn visible(w: &Workspace, me: &Me, recipient: &str) -> bool {
-    recipient == me.email || (!me.external && w.shared.iter().any(|s| s == recipient))
+    recipient == me.mailbox || (!me.external && w.shared.iter().any(|s| s == recipient))
 }
 
 async fn health() -> Json<Health> {
@@ -230,7 +243,7 @@ async fn health() -> Json<Health> {
 async fn code(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply<String> {
     let w = workspace(&app.config, &h)?;
     let email = normalize(&ask.email).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
-    if free_mail(&email) && !w.allow_free_mail {
+    if free_mail(&email) && !w.allow_free_mail && !w.personal {
         return Err((StatusCode::BAD_REQUEST, "Use your company email"));
     }
     let code = issue(&app.db.lock().unwrap(), w, &email)?;
@@ -260,6 +273,10 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
 }
 
 fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
+    // The address exists from the first sign-in, so others can write to it straight away.
+    if w.personal {
+        personal::mailbox(db, w, email)?;
+    }
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
     db.execute(
         "INSERT INTO sessions VALUES (?1,?2,?3,?4)",
@@ -319,7 +336,8 @@ fn session(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
         .ok_or(out)?;
     let role = role(db, w, &email)?.ok_or(out)?;
     let external = domain_of(&email) != w.domain;
-    Ok(Me { workspace: w.slug.clone(), email, role, external })
+    let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
+    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal })
 }
 
 async fn me(State(app): Shared, h: HeaderMap) -> Reply<Json<Me>> {
@@ -456,6 +474,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/threads", get(threads))
+        .route("/send", post(personal::send))
+        .route("/sent", get(personal::sent))
         .route("/webhooks/postmark/inbound", post(inbound::receive))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))

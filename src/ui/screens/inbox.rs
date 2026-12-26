@@ -39,20 +39,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
             let dot = container(text(if m.unread { "•" } else { "" }).size(8).color(TEAL)).width(8);
             let (mark, color) = if m.verified { ("Verified", TEAL) } else { ("Unverified", iced::color!(0xFBBF24)) };
             let head = row![
-                bold(m.from).size(13),
+                bold(m.from.as_str()).size(13),
                 icon(TAG, color),
                 text(format!("{} · {mark}", m.company)).size(12).color(color),
                 space::horizontal(),
-                text(m.time).size(12).color(muted())
+                text(m.time.as_str()).size(12).color(muted())
             ]
             .spacing(8)
             .align_y(Center);
             let preview = row![
-                bold(m.subject).size(13).wrapping(text::Wrapping::None),
+                bold(m.subject.as_str()).size(13).wrapping(text::Wrapping::None),
                 text(m.body.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None)
             ]
             .spacing(8);
-            let line = row![dot, orb(m.from, 34), column![head, container(preview).width(Fill).clip(true)].spacing(4)]
+            let line = row![dot, orb(&m.from, 34), column![head, container(preview).width(Fill).clip(true)].spacing(4)]
                 .spacing(12)
                 .align_y(Center);
             list = list

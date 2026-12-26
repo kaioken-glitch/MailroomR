@@ -8,32 +8,32 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let field_row = |label, hint, value: &str, on: fn(String) -> Message| {
         row![text(label).size(13).color(muted()).width(64), text_input(hint, value).on_input(on).padding([8, 12]).style(field)].align_y(Center)
     };
-    let known = app.mail.iter().find(|m| m.from == app.to);
+    let known = app.mail.iter().find(|m| m.company == app.to);
     let (note, color) = match known {
         Some(m) if m.verified => (format!("{} · Verified", m.company), TEAL),
-        Some(m) => (format!("{} · Unverified, check before sharing anything sensitive", m.company), iced::color!(0xFBBF24)),
-        None if app.to.is_empty() => ("Add a recipient to see their company".to_string(), muted()),
-        None => ("Unknown recipient, company not verified".to_string(), iced::color!(0xFBBF24)),
+        Some(_) => ("Earlier mail from this address was unverified".to_string(), iced::color!(0xFBBF24)),
+        None => (format!("From {}", app.mailbox), muted()),
     };
     let body = text_editor(&app.body).placeholder("Write your message").on_action(Message::Body).padding(16).height(Fill);
-    let status = if app.saved { "Draft saved for this session" } else { "" };
+    let status = if !app.send_note.is_empty() { app.send_note.as_str() } else if app.saved { "Draft saved for this session" } else { "" };
+    let ready = !app.sending && app.to.contains('@') && !app.body.text().trim().is_empty();
     let footer = row![
         button(text("Discard").size(13)).padding([8, 14]).style(soft(false)).on_press(Message::Discard),
         space::horizontal(),
         text(status).size(12).color(muted()),
         button(text("Save draft").size(13)).padding([8, 14]).style(soft(false)).on_press(Message::SaveDraft),
-        button(row![icon(SEND, iced::Color::WHITE), text("Send").size(13)].spacing(6)).padding([8, 14]).style(primary),
+        button(row![icon(SEND, iced::Color::WHITE), text("Send").size(13)].spacing(6)).padding([8, 14]).style(primary).on_press_maybe(ready.then_some(Message::SendNew)),
     ]
     .spacing(8)
     .align_y(Center);
     let content = column![
         bold("New message").size(20),
-        field_row("To", "Name of a contact", &app.to, Message::To),
+        field_row("To", "name@example.com", &app.to, Message::To),
         container(text(note).size(12).color(color)).padding(iced::padding::left(64)),
         field_row("Subject", "What is it about?", &app.subject, Message::Subject),
         divider(),
         body,
-        text("Sending and encryption are not built yet. Use made-up data only.").size(12).color(muted()),
+        text("Test release: mail is not end-to-end encrypted.").size(12).color(muted()),
         footer,
     ]
     .spacing(12)

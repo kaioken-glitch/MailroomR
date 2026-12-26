@@ -8,7 +8,7 @@ mod ui;
 use iced::widget::{row, text_editor};
 use iced::Element;
 use theme::spacing::Spacing;
-use ui::screens::{compose, inbox, members, settings, signin, support};
+use ui::screens::{compose, inbox, members, sent, settings, signin, support};
 
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, App::view)
@@ -40,6 +40,7 @@ pub enum Screen {
     Compose,
     Members,
     Settings,
+    Sent,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +64,9 @@ pub enum Message {
     ReplyText(String),
     NoteMode(bool),
     Send,
+    SendNew,
+    Delivered(bool, Result<(), String>),
+    Outbox(Result<Vec<api::Thread>, String>),
     Sort,
     Status(usize),
     Menu,
@@ -107,8 +111,13 @@ pub struct App {
     pub token: Option<String>,
     pub note_auth: String,
     pub tab: usize,
-    pub snoozed: Vec<usize>,
-    pub mine: Vec<usize>,
+    pub snoozed: Vec<i64>,
+    pub mine: Vec<i64>,
+    pub mailbox: String,
+    pub personal: bool,
+    pub sending: bool,
+    pub send_note: String,
+    pub outbox: Vec<api::Thread>,
     pub collapsed: bool,
     pub quiet: bool,
     pub digest: &'static str,
@@ -123,8 +132,8 @@ pub struct App {
     pub menu: bool,
     pub reply: String,
     pub note: bool,
-    pub sent: Vec<(usize, bool, String)>,
-    pub resolved: Vec<usize>,
+    pub notes: Vec<(i64, String)>,
+    pub resolved: Vec<i64>,
     pub screen: Screen,
     pub spacing: Spacing,
     pub mail: Vec<domain::Mail>,
@@ -172,7 +181,12 @@ impl App {
             menu: false,
             reply: String::new(),
             note: false,
-            sent: Vec::new(),
+            notes: Vec::new(),
+            mailbox: String::new(),
+            personal: false,
+            sending: false,
+            send_note: String::new(),
+            outbox: Vec::new(),
             resolved: Vec::new(),
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
@@ -206,19 +220,40 @@ impl App {
 
     /// Threads in a folder or label derived from live `self.mail` state.
     pub fn in_folder(&self, folder: &str) -> Vec<usize> {
-        match folder {
-            "Assigned to me" => self.mine.iter().copied().filter(|&i| i < self.mail.len()).collect(),
-            "Snoozed" => self.snoozed.iter().copied().filter(|&i| i < self.mail.len()).collect(),
-            "Unassigned" => (0..self.mail.len())
-                .filter(|i| !self.mine.contains(i) && !self.resolved.contains(i))
-                .collect(),
-            "Resolved" => (0..self.mail.len())
-                .filter(|i| self.resolved.contains(i))
-                .collect(),
-            _ => (0..self.mail.len())
-                .filter(|i| !self.resolved.contains(i))
-                .collect(),
+        (0..self.mail.len())
+            .filter(|&i| {
+                let id = self.mail[i].id;
+                match folder {
+                    "Assigned to me" => self.mine.contains(&id),
+                    "Snoozed" => self.snoozed.contains(&id),
+                    "Unassigned" => !self.mine.contains(&id) && !self.resolved.contains(&id),
+                    "Resolved" => self.resolved.contains(&id),
+                    _ => !self.resolved.contains(&id),
+                }
+            })
+            .collect()
+    }
+
+    /// The ID of the open message.
+    pub fn current(&self) -> Option<i64> {
+        self.mail.get(self.selected).map(|m| m.id)
+    }
+
+    fn submit(&mut self, reply: bool) -> iced::Task<Message> {
+        let Some(token) = self.token.clone() else { return iced::Task::none() };
+        let (to, subject, body) = if reply {
+            let Some(m) = self.mail.get(self.selected) else { return iced::Task::none() };
+            let subject = if m.subject.starts_with("Re: ") { m.subject.clone() } else { format!("Re: {}", m.subject) };
+            (m.company.clone(), subject, self.reply.clone())
+        } else {
+            (self.to.clone(), self.subject.clone(), self.body.text())
+        };
+        if self.sending || !to.contains('@') || body.trim().is_empty() {
+            return iced::Task::none();
         }
+        self.sending = true;
+        self.send_note = "Sending...".into();
+        iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), move |r| Message::Delivered(reply, r))
     }
 
     pub fn ids(&self) -> Vec<usize> {
@@ -231,6 +266,42 @@ impl App {
             self.menu = false;
         }
         match message {
+            Message::Send if !self.note => return self.submit(true),
+            Message::SendNew => return self.submit(false),
+            Message::Delivered(reply, result) => {
+                self.sending = false;
+                match result {
+                    Ok(()) => {
+                        self.send_note = "Sent".into();
+                        if reply {
+                            self.reply.clear();
+                        } else {
+                            self.update(Message::Discard);
+                            self.send_note = "Sent".into();
+                        }
+                        // Mail to yourself or a teammate is already in the inbox.
+                        if let Some(t) = self.token.clone() {
+                            return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
+                        }
+                    }
+                    Err(e) => self.send_note = e,
+                }
+            }
+            Message::Go(Screen::Sent) => {
+                self.screen = Screen::Sent;
+                if let Some(t) = self.token.clone() {
+                    return Task::perform(api::sent(self.server.clone(), t), Message::Outbox);
+                }
+            }
+            Message::Outbox(Ok(list)) => self.outbox = list,
+            Message::Outbox(Err(e)) => self.send_note = e,
+            Message::Folder(f) => {
+                self.update(Message::Folder(f));
+                // Opening a folder also checks for new mail.
+                if let Some(t) = self.token.clone() {
+                    return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
+                }
+            }
             Message::RequestCode => match api::check(&self.server) {
                 Ok(server) => {
                     api::save(&server);
@@ -265,12 +336,20 @@ impl App {
                 self.token = Some(token.clone());
                 self.workspace = me.workspace;
                 self.my_role = me.role;
+                self.mailbox = me.mailbox;
+                self.personal = me.personal;
+                self.outbox.clear();
+                self.send_note.clear();
+                self.sending = false;
+                self.to.clear();
+                self.subject.clear();
+                self.body = text_editor::Content::new();
                 self.pending.clear();
                 self.mail.clear();
                 self.snoozed.clear();
                 self.mine.clear();
                 self.resolved.clear();
-                self.sent.clear();
+                self.notes.clear();
                 self.reply.clear();
                 self.load_error.clear();
                 self.selected = 0;
@@ -281,21 +360,21 @@ impl App {
             }
             Message::Threads(Ok(list)) => {
                 self.load_error.clear();
+                let open = self.current();
                 self.mail = list
                     .into_iter()
                     .map(|t| domain::Mail {
-                        from: Box::leak(t.from.into_boxed_str()),
-                        company: Box::leak(t.company.into_boxed_str()),
-                        subject: Box::leak(t.subject.into_boxed_str()),
-                        body: Box::leak(t.body.into_boxed_str()),
-                        time: Box::leak(t.time.into_boxed_str()),
+                        id: t.id,
+                        from: t.from,
+                        company: t.company,
+                        subject: t.subject,
+                        body: t.body,
+                        time: t.time,
                         unread: t.unread,
                         verified: t.verified,
                     })
                     .collect();
-                if self.selected >= self.mail.len() {
-                    self.selected = 0;
-                }
+                self.selected = self.mail.iter().position(|m| Some(m.id) == open).unwrap_or(0);
             }
             Message::Threads(Err(e)) => {
                 if e == "Signed out" {
@@ -379,15 +458,16 @@ impl App {
             Message::NoteMode(v) => self.note = v,
             Message::Send => {
                 if !self.reply.trim().is_empty() {
-                    self.sent.push((self.selected, self.note, std::mem::take(&mut self.reply)));
+                    if let Some(id) = self.current() {
+                        self.notes.push((id, std::mem::take(&mut self.reply)));
+                    }
                 }
             }
-            Message::Resolve => match self.resolved.iter().position(|i| *i == self.selected) {
-                Some(p) => {
-                    self.resolved.remove(p);
+            Message::Resolve => {
+                if let Some(id) = self.current() {
+                    toggle(&mut self.resolved, id);
                 }
-                None => self.resolved.push(self.selected),
-            },
+            }
             Message::Go(s) => self.screen = s,
             Message::ToggleDark => theme::colors::toggle(),
             Message::Email(v) => self.email = v,
@@ -398,6 +478,7 @@ impl App {
                 }
                 self.selected = i;
                 self.reply.clear();
+                self.send_note.clear();
                 self.screen = Screen::Support;
                 if !self.ids().contains(&i) {
                     self.folder = "Inbox";
@@ -446,18 +527,16 @@ impl App {
                 self.settings_search.clear();
             }
             Message::ToggleSidebar => self.collapsed = !self.collapsed,
-            Message::Snooze => match self.snoozed.iter().position(|&i| i == self.selected) {
-                Some(p) => {
-                    self.snoozed.remove(p);
+            Message::Snooze => {
+                if let Some(id) = self.current() {
+                    toggle(&mut self.snoozed, id);
                 }
-                None => self.snoozed.push(self.selected),
-            },
-            Message::Assign => match self.mine.iter().position(|&i| i == self.selected) {
-                Some(p) => {
-                    self.mine.remove(p);
+            }
+            Message::Assign => {
+                if let Some(id) = self.current() {
+                    toggle(&mut self.mine, id);
                 }
-                None => self.mine.push(self.selected),
-            },
+            }
             Message::RequestCode
             | Message::CodeSent(_)
             | Message::VerifyCode
@@ -468,7 +547,10 @@ impl App {
             | Message::SignedOut
             | Message::Invite
             | Message::Revoke(_)
-            | Message::Invites(_) => {}
+            | Message::Invites(_)
+            | Message::SendNew
+            | Message::Delivered(..)
+            | Message::Outbox(_) => {}
             Message::Server(v) => self.server = v,
             Message::SettingsSearch(v) => self.settings_search = v,
             Message::Workspace(v) => self.workspace = v,
@@ -480,7 +562,7 @@ impl App {
             }
             Message::Reply(i) => {
                 if let Some(item) = self.mail.get(i) {
-                    self.to = item.from.into();
+                    self.to = item.company.clone();
                     self.subject = format!("Re: {}", item.subject);
                     self.body = text_editor::Content::new();
                     self.saved = false;
@@ -488,6 +570,7 @@ impl App {
                 }
             }
             Message::To(v) => {
+                self.send_note.clear();
                 self.to = v;
                 self.saved = false;
             }
@@ -518,6 +601,7 @@ impl App {
             Screen::Inbox => inbox::view(self),
             Screen::Compose => compose::view(self),
             Screen::Members => members::view(self),
+            Screen::Sent => sent::view(self),
             Screen::Settings => settings::view(self),
         };
         let layout = if self.collapsed && self.screen == Screen::Support {
@@ -534,5 +618,14 @@ impl App {
 
     fn theme(&self) -> iced::Theme {
         theme::colors::theme()
+    }
+}
+
+fn toggle(list: &mut Vec<i64>, id: i64) {
+    match list.iter().position(|&x| x == id) {
+        Some(p) => {
+            list.remove(p);
+        }
+        None => list.push(id),
     }
 }

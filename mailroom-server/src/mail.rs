@@ -88,28 +88,37 @@ impl Mailer {
 
     /// Blocking. Returns the provider's message ID. The error text never contains the key or the code.
     pub fn send_code(&self, slug: &str, to: &str, code: &str) -> Result<String, String> {
-        let subject = "Your Mailroom sign-in code";
+        if matches!(self, Mailer::DryRun) {
+            println!("DEV ONLY  [{slug}] sign-in code for {to}: {code}");
+            return Ok("dry-run".into());
+        }
         let body = format!("Your Mailroom sign-in code is {code}\n\nIt expires in 10 minutes. If you didn't ask for it, ignore this email.");
+        self.send(None, to, "Your Mailroom sign-in code", &body).map_err(|e| e.replace(code, "[code]"))
+    }
+
+    /// Blocking. `sender` replaces the configured From address. Errors never contain the key.
+    pub fn send(&self, sender: Option<&str>, to: &str, subject: &str, body: &str) -> Result<String, String> {
         let (provider, url, key, from) = match self {
             Mailer::DryRun => {
-                println!("DEV ONLY  [{slug}] sign-in code for {to}: {code}");
+                println!("DEV ONLY  mail to {to}: {subject}");
                 return Ok("dry-run".into());
             }
             Mailer::Smtp { relay, password, from, .. } => {
                 let message = Message::builder()
-                    .from(from.parse().map_err(|_| "mail_from is not a valid address")?)
+                    .from(sender.unwrap_or(from).parse().map_err(|_| "sender is not a valid address")?)
                     .to(to.parse().map_err(|_| "recipient is not a valid address")?)
                     .subject(subject)
-                    .body(body)
+                    .body(body.to_string())
                     .map_err(|e| e.to_string())?;
                 // SMTP gives no message ID, so log the server's reply line instead.
                 return relay
                     .send(&message)
                     .map(|r| r.message().collect::<Vec<_>>().join(" "))
-                    .map_err(|e| e.to_string().replace(password.as_str(), "[password]").replace(code, "[code]"));
+                    .map_err(|e| e.to_string().replace(password.as_str(), "[password]"));
             }
             Mailer::Http { provider, url, key, from } => (provider, url, key, from),
         };
+        let from = sender.unwrap_or(from);
         let name = provider.name();
         let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let request = agent.post(url).set("Accept", "application/json").set("User-Agent", "mailroom-server");
@@ -122,7 +131,7 @@ impl Mailer {
                 "from": from, "to": [to], "subject": subject, "text": body
             })),
         };
-        let scrub = |text: String| text.replace(key.as_str(), "[key]").replace(code, "[code]");
+        let scrub = |text: String| text.replace(key.as_str(), "[key]");
         match reply {
             Ok(r) if r.status() == 200 => {
                 let v: serde_json::Value = r.into_json().map_err(|_| format!("{name} sent an unreadable reply"))?;

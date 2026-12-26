@@ -18,6 +18,8 @@ const DEFAULT: &str = match option_env!("MAILROOM_DEFAULT_SERVER") {
 #[derive(Debug, Clone)]
 pub struct Me {
     pub email: String,
+    pub mailbox: String,
+    pub personal: bool,
     pub workspace: String,
     pub role: String,
 }
@@ -135,7 +137,7 @@ pub async fn verify(server: String, email: String, code: String) -> Result<(Stri
 
 fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
     let me = json(read(request("GET", server, "/me", Some(&token)).call())?)?;
-    Ok((token, Me { email: text(&me, "email"), workspace: text(&me, "workspace"), role: text(&me, "role") }))
+    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role") }))
 }
 
 /// Opens Google in the browser and waits, off the UI threads, for it to come back.
@@ -228,8 +230,21 @@ pub async fn revoke(server: String, token: String, email: String) -> Result<Vec<
     invite_list(read(request("POST", &server, "/invites/revoke", Some(&token)).send_json(ureq::json!({ "email": email })))?)
 }
 
+pub async fn send(server: String, token: String, to: String, subject: String, body: String) -> Result<(), String> {
+    let message = ureq::json!({ "to": to.trim(), "subject": subject, "body": body });
+    read(request("POST", &server, "/send", Some(&token)).send_json(message)).map(|_| ())
+}
+
 pub async fn threads(server: String, token: String) -> Result<Vec<Thread>, String> {
-    let body = read(request("GET", &server, "/threads", Some(&token)).call())?;
+    list_threads(&server, &token, "/threads")
+}
+
+pub async fn sent(server: String, token: String) -> Result<Vec<Thread>, String> {
+    list_threads(&server, &token, "/sent")
+}
+
+fn list_threads(server: &str, token: &str, path: &str) -> Result<Vec<Thread>, String> {
+    let body = read(request("GET", server, path, Some(token)).call())?;
     let arr = json(body)?.as_array().ok_or("Unexpected reply from the server")?.clone();
     Ok(arr
         .into_iter()

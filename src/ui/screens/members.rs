@@ -1,8 +1,8 @@
-use crate::theme::colors::{bg, line, muted, TEAL};
+use crate::theme::colors::{bg, muted, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input};
-use iced::{Center, Color, Element, Fill, FillPortion};
+use iced::{Center, Color, Element, Fill};
 
 const ROLES: [&str; 2] = ["Admin", "Member"];
 
@@ -31,15 +31,10 @@ fn tinted(color: Color) -> iced::Border {
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
-    let used = (app.pending.len().min(10)) as u16;
-    let mut bar = row![container("").height(4).width(FillPortion(used.max(1))).style(fill(TEAL))];
-    if used < 10 {
-        bar = bar.push(container("").height(4).width(FillPortion(10 - used)).style(fill(line())));
-    }
     let head = row![
-        bold(format!("{} members", app.workspace)).size(16),
+        bold(format!("{} access", app.workspace)).size(16),
         space::horizontal(),
-        column![text(format!("{used} of 10 seats")).size(13), bar].spacing(8).width(180)
+        text(format!("{} invited", app.pending.len())).size(13).color(muted())
     ]
     .align_y(Center);
 
@@ -55,7 +50,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             button(bold("Add invite").size(13))
                 .padding([10, 16])
                 .style(primary)
-                .on_press_maybe((app.manages() && app.invite.contains('@') && used < 10).then_some(Message::Invite)),
+                .on_press_maybe((app.manages() && app.invite.contains('@')).then_some(Message::Invite)),
         ]
         .spacing(8),
     ]

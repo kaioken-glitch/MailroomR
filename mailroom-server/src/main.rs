@@ -1,5 +1,5 @@
 //! Sign-in server. Speaks plain HTTP and is meant to sit on loopback behind a TLS proxy.
-//! Sign-in codes are emailed through Postmark. MAIL_DRY_RUN=true prints them here instead.
+//! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod config;
 mod mail;
 #[cfg(test)]
@@ -58,7 +58,7 @@ const NOT_INVITED: Fail = (StatusCode::FORBIDDEN, "This address has no access to
 const CODES_PER_DAY: i64 = 10;
 const FAILS_PER_DAY: i64 = 15;
 /// Stops made-up company addresses from running up the mail bill.
-const WORKSPACE_CODES_PER_DAY: i64 = 200;
+const WORKSPACE_CODES_PER_DAY: i64 = 90;
 const TOO_MANY: Fail = (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again tomorrow.");
 
 /// Events of one kind in the last 24 hours, for one address or (email = None) a whole workspace.
@@ -103,13 +103,26 @@ fn issue(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     Ok(code)
 }
 
+/// Undoes `issue` when the email could not be sent: the code dies and the daily
+/// allowance is given back. The row stays so the one-minute wait still applies.
+fn cancel(db: &Connection, slug: &str, email: &str) -> Reply<()> {
+    db.execute("UPDATE codes SET hash='', expires=0 WHERE workspace=?1 AND email=?2", [slug, email])
+        .map_err(broken)?;
+    db.execute(
+        "DELETE FROM events WHERE rowid=(SELECT MAX(rowid) FROM events WHERE workspace=?1 AND email=?2 AND kind='code')",
+        [slug, email],
+    )
+    .map_err(broken)?;
+    Ok(())
+}
+
 /// Uses up a code. Wrong guesses against a live code count towards the daily limit.
 fn redeem(db: &Connection, w: &Workspace, email: &str, code: &str) -> Reply<()> {
     if recent(db, &w.slug, Some(email), "fail")? >= FAILS_PER_DAY {
         return Err(TOO_MANY);
     }
     let live = db
-        .execute("UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email])
+        .execute("UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2 AND hash<>''", [w.slug.as_str(), email])
         .map_err(broken)?;
     let ok = db
         .execute(
@@ -202,12 +215,17 @@ async fn code(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply<S
     let code = issue(&app.db.lock().unwrap(), w, &email)?;
     let (mailer, slug, to) = (app.clone(), w.slug.clone(), email.clone());
     let sent = tokio::task::spawn_blocking(move || mailer.mailer.send_code(&slug, &to, &code)).await;
-    if let Err(e) = sent.map_err(|e| e.to_string()).and_then(|r| r) {
-        eprintln!("[{}] could not email {email}: {e}", w.slug);
-        app.db.lock().unwrap().execute("DELETE FROM codes WHERE workspace=?1 AND email=?2", [&w.slug, &email]).map_err(broken)?;
-        return Err((StatusCode::BAD_GATEWAY, "Couldn't send the email. Try again shortly."));
+    match sent.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(id) => {
+            println!("[{}] sign-in email accepted for {email}, message id {id}", w.slug);
+            Ok("sent".into())
+        }
+        Err(e) => {
+            eprintln!("[{}] could not email {email}: {e}", w.slug);
+            cancel(&app.db.lock().unwrap(), &w.slug, &email)?;
+            Err((StatusCode::BAD_GATEWAY, "Couldn't send the email. Try again shortly."))
+        }
     }
-    Ok("sent".into())
 }
 
 async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> Reply<String> {
@@ -370,6 +388,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("refusing to serve plain HTTP off this machine: bind to 127.0.0.1 behind a TLS proxy".into());
     }
     let mailer = mail::Mailer::from_env(config.mail_from.clone())?;
+    // Printed codes in a hosted log would let anyone with log access sign in.
+    if matches!(mailer, mail::Mailer::DryRun) && !addr.ip().is_loopback() {
+        return Err("MAIL_DRY_RUN=true is only allowed when bound to 127.0.0.1".into());
+    }
     println!("Sign-in codes: {}", mailer.describe());
     let db = Mutex::new(open(&config.database)?);
     let app = Router::new()

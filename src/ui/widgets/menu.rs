@@ -36,7 +36,7 @@ fn entry<'a>(lead: Element<'a, Message>, label: &'a str, color: Color, on: bool,
 
 /// The open panel, with a click-away layer behind it.
 pub fn menu(app: &App) -> Element<'_, Message> {
-    let header = row![face("Hannah Walsh", app.status, 36), column![bold("Hannah Walsh").size(13), text(&app.email).size(12).color(muted())]].spacing(12).align_y(Center).padding(8);
+    let header = row![face(app.display_name(), app.status, 36), column![bold(app.display_name()).size(13), text(&app.email).size(12).color(muted())]].spacing(12).align_y(Center).padding(8);
     let mut list = column![header, divider()].spacing(4);
     for (i, label) in STATUSES.into_iter().enumerate() {
         list = list.push(entry(dot(i, 12.0), label, ink(), app.status == i, Message::Status(i)));

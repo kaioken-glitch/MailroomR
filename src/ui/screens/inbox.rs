@@ -20,8 +20,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body: Element<'_, Message> = if app.mail.is_empty() {
         container(
             column![
-                bold("No messages yet").size(15),
-                text("Inbound threads from your API will appear here once mail arrives.")
+                bold(if app.load_error.is_empty() { "No messages yet" } else { "Couldn't load messages" }).size(15),
+                text(if app.load_error.is_empty() { "New threads will appear here once mail arrives." } else { app.load_error.as_str() })
                     .size(13)
                     .color(muted()),
             ]

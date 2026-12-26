@@ -63,7 +63,6 @@ pub enum Message {
     ReplyText(String),
     NoteMode(bool),
     Send,
-    DueSoon,
     Sort,
     Status(usize),
     Menu,
@@ -93,9 +92,7 @@ pub enum Message {
     Folder(&'static str),
     Password(String),
     Reveal,
-    Role(usize, &'static str),
     InviteRole(&'static str),
-    Remove(usize),
     MemberSearch(String),
     Resolve,
 }
@@ -117,11 +114,9 @@ pub struct App {
     pub folder: &'static str,
     pub password: String,
     pub reveal: bool,
-    pub roles: [&'static str; 5],
     pub invite_role: &'static str,
-    pub removed: Vec<usize>,
     pub member_search: String,
-    pub due: bool,
+    pub load_error: String,
     pub oldest: bool,
     pub status: usize,
     pub menu: bool,
@@ -154,9 +149,7 @@ impl App {
         Self {
             password: String::new(),
             reveal: false,
-            roles: ["Owner", "Admin", "Member", "Member", "Member"],
             invite_role: "Member",
-            removed: Vec::new(),
             member_search: String::new(),
             folder: "Inbox",
             quiet: false,
@@ -172,7 +165,7 @@ impl App {
             compact: false,
             counts: true,
             size: "Default",
-            due: false,
+            load_error: String::new(),
             oldest: false,
             status: 0,
             menu: false,
@@ -199,6 +192,11 @@ impl App {
             invite_note: String::new(),
             notify: [[true, true, false, true]; 5],
         }
+    }
+
+    /// The signed-in person's name, taken from their address.
+    pub fn display_name(&self) -> &str {
+        self.email.trim().split('@').next().unwrap_or_default()
     }
 
     pub fn manages(&self) -> bool {
@@ -261,6 +259,9 @@ impl App {
                 self.snoozed.clear();
                 self.mine.clear();
                 self.resolved.clear();
+                self.sent.clear();
+                self.reply.clear();
+                self.load_error.clear();
                 self.selected = 0;
                 self.invite_note.clear();
                 self.note_auth.clear();
@@ -268,6 +269,7 @@ impl App {
                 return Task::perform(api::threads(self.server.clone(), token), Message::Threads);
             }
             Message::Threads(Ok(list)) => {
+                self.load_error.clear();
                 self.mail = list
                     .into_iter()
                     .map(|t| domain::Mail {
@@ -291,6 +293,8 @@ impl App {
                     self.pending.clear();
                     self.screen = Screen::MagicLink;
                     self.note_auth = e;
+                } else {
+                    self.load_error = e;
                 }
             }
             Message::CodeSent(Err(e)) | Message::Verified(Err(e)) => self.note_auth = e,
@@ -389,14 +393,7 @@ impl App {
                 }
             }
             Message::Search(v) => self.search = v,
-            Message::UnreadOnly(v) => {
-                self.unread_only = v;
-                self.due = false;
-            }
-            Message::DueSoon => {
-                self.due = true;
-                self.unread_only = false;
-            }
+            Message::UnreadOnly(v) => self.unread_only = v,
             Message::Sort => self.oldest = !self.oldest,
             Message::Status(s) => {
                 self.status = s;
@@ -405,15 +402,12 @@ impl App {
             Message::Menu => self.menu = !self.menu,
             Message::Password(v) => self.password = v,
             Message::Reveal => self.reveal = !self.reveal,
-            Message::Role(i, r) => self.roles[i] = r,
             Message::InviteRole(r) => self.invite_role = r,
-            Message::Remove(i) => self.removed.push(i),
             Message::MemberSearch(v) => self.member_search = v,
             Message::Folder(f) => {
                 self.folder = f;
                 self.screen = Screen::Support;
                 self.unread_only = false;
-                self.due = false;
                 self.search.clear();
                 self.reply.clear();
                 if let Some(&i) = self.ids().first() {

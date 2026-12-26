@@ -84,38 +84,69 @@ fn daily_limits() {
 }
 
 #[test]
-fn mail_settings_fail_closed() {
-    let from = || Some("signin@mail.example".to_string());
-    assert!(mail::Mailer::choose("", String::new(), from()).is_err());
-    assert!(mail::Mailer::choose("", "t".into(), None).is_err());
-    assert!(mail::Mailer::choose("yes please", "t".into(), from()).is_err());
-    assert!(matches!(mail::Mailer::choose("true", String::new(), None), Ok(mail::Mailer::DryRun)));
+fn failed_send_is_refunded_but_still_waits() {
+    let c = Config::parse(TOML).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = open(":memory:").unwrap();
+    let email = "a@acme.co.ke";
+    let code = issue(&db, w, email).unwrap();
+    cancel(&db, &w.slug, email).unwrap();
+    assert_eq!(recent(&db, &w.slug, Some(email), "code").unwrap(), 0);
+    assert!(redeem(&db, w, email, &code).is_err());
+    assert_eq!(recent(&db, &w.slug, Some(email), "fail").unwrap(), 0);
+    assert_eq!(issue(&db, w, email).unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
 }
 
 #[test]
-fn postmark_request_and_errors() {
+fn mail_settings_fail_closed() {
+    use mail::Mailer;
+    let from = || Some("signin@mail.example".to_string());
+    let bad = |provider: &str, key: &str| Mailer::choose("", provider, key.into(), from()).is_err();
+    assert!(bad("", ""));
+    assert!(bad("postmark", "POSTMARK_API_TEST"));
+    assert!(bad("resend", "not-a-resend-key"));
+    assert!(bad("sendgrid", "t"));
+    assert!(Mailer::choose("", "", "t".into(), None).is_err());
+    assert!(Mailer::choose("yes please", "", "t".into(), from()).is_err());
+    assert!(matches!(Mailer::choose("true", "", String::new(), None), Ok(Mailer::DryRun)));
+    assert!(Mailer::choose("false", "resend", "re_abc".into(), from()).is_ok());
+}
+
+/// Sends one code to a fake provider. Returns the result and the raw request.
+fn fake_send(provider: mail::Provider, status: &'static str, reply: &'static str) -> (Result<String, String>, String) {
     use std::io::{Read, Write};
-    for (status, ok) in [("200 OK", true), ("422 Unprocessable Entity", false)] {
-        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/email", server.local_addr().unwrap());
-        let got = std::thread::spawn(move || {
-            let (mut s, _) = server.accept().unwrap();
-            let (mut all, mut buf) = (Vec::new(), [0; 4096]);
-            while !String::from_utf8_lossy(&all).contains("TrackLinks") || !all.ends_with(b"}") {
-                let n = s.read(&mut buf).unwrap();
-                if n == 0 { break; }
-                all.extend_from_slice(&buf[..n]);
-            }
-            write!(s, "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
-            String::from_utf8(all).unwrap()
-        });
-        let m = mail::Mailer::Postmark { url, token: "secret-token".into(), from: "signin@mail.example".into() };
-        let result = m.send_code("acme", "a@acme.co.ke", "123456");
-        assert_eq!(result.is_ok(), ok);
-        if let Err(e) = result { assert!(!e.contains("secret-token") && !e.contains("123456")); }
-        let request = got.join().unwrap();
-        for part in ["X-Postmark-Server-Token: secret-token", "a@acme.co.ke", "123456", "outbound"] {
-            assert!(request.contains(part), "{part}");
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/email", server.local_addr().unwrap());
+    let got = std::thread::spawn(move || {
+        let (mut s, _) = server.accept().unwrap();
+        let (mut all, mut buf) = (Vec::new(), [0; 4096]);
+        while !(String::from_utf8_lossy(&all).contains("123456") && all.ends_with(b"}")) {
+            let n = s.read(&mut buf).unwrap();
+            if n == 0 { break; }
+            all.extend_from_slice(&buf[..n]);
         }
+        write!(s, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len()).unwrap();
+        String::from_utf8(all).unwrap()
+    });
+    let m = mail::Mailer::Http { provider, url, key: "secret-key".into(), from: "signin@mail.example".into() };
+    let result = m.send_code("acme", "a@acme.co.ke", "123456");
+    (result, got.join().unwrap())
+}
+
+#[test]
+fn provider_requests_and_replies() {
+    use mail::Provider::{Postmark, Resend};
+    let (result, request) = fake_send(Postmark, "200 OK", r#"{"ErrorCode":0,"MessageID":"pm-1"}"#);
+    assert_eq!(result.unwrap(), "pm-1");
+    for part in ["X-Postmark-Server-Token: secret-key", "a@acme.co.ke", "outbound"] {
+        assert!(request.contains(part), "{part}");
     }
+    let (result, request) = fake_send(Resend, "200 OK", r#"{"id":"re-1"}"#);
+    assert_eq!(result.unwrap(), "re-1");
+    assert!(request.contains("Authorization: Bearer secret-key"));
+    // A 200 without a message ID is a failure.
+    assert!(fake_send(Postmark, "200 OK", "{}").0.is_err());
+    assert!(fake_send(Resend, "200 OK", "{}").0.is_err());
+    let e = fake_send(Resend, "429 Too Many Requests", r#"{"name":"daily_quota_exceeded","echo":"secret-key 123456"}"#).0.unwrap_err();
+    assert!(e.contains("daily_quota_exceeded") && !e.contains("secret-key") && !e.contains("123456"));
 }

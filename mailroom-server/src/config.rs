@@ -15,7 +15,7 @@ pub struct Config {
     /// Allows a non-loopback bind without a TLS proxy in front. Testing only.
     #[serde(default)]
     pub allow_plain_http: bool,
-    /// Sender of sign-in codes. Must be a verified Postmark sender or domain.
+    /// Sender of sign-in codes. Must be verified with the mail provider.
     #[serde(default)]
     pub mail_from: Option<String>,
     #[serde(rename = "workspace")]

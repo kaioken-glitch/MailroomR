@@ -1,7 +1,7 @@
 use crate::theme::colors::{TEAL, bg, ink, line, muted, surface};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
-use iced::widget::{button, column, container, image, row, space, stack, text, text_input};
+use iced::widget::{button, column, container, image, row, space, text, text_input};
 use iced::{Center, ContentFit, Element, Fill};
 
 /// Built into the program, so the .exe runs on any PC.
@@ -64,16 +64,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 text(&app.note_auth).size(13).color(muted())]
             .spacing(16)
             .width(336);
-            let quote = container(column![text("“Reviews used to take days. Now we finish before lunch.”"),
-                row![orb("Sofia Ramirez", 32), column![bold("Sofia Ramirez").size(13), text("Head of design, Northwind").size(12).color(muted())]].spacing(12)]
-            .spacing(12))
-            .padding(16)
-            .width(310)
-            .style(boxed(surface(), 18.0));
-            let art = stack![
-                image(ART.clone()).width(400).height(622).content_fit(ContentFit::Cover).border_radius(16.0),
-                container(quote).align_bottom(622).padding(32),
-            ];
+            let art = image(ART.clone()).width(400).height(622).content_fit(ContentFit::Cover).border_radius(16.0);
             container(container(row![art, container(form).center_y(622).padding([0, 32])]).padding(8).style(boxed(bg(), 24.0))).center(Fill).into()
         }
     }

@@ -4,7 +4,6 @@ use crate::{App, Message};
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Color, Element, Fill};
 
-const RED: Color = iced::color!(0xF87171);
 const AMBER: Color = iced::color!(0xFBBF24);
 
 fn label<'a>(path: &str, value: &'a str, color: Color) -> Element<'a, Message> {
@@ -21,7 +20,8 @@ fn trust(company: &str, verified: bool) -> Element<'_, Message> {
 }
 
 fn said<'a>(name: &'a str, company: &'a str, verified: bool, note: bool, time: &'a str, body: &'a str) -> Element<'a, Message> {
-    let mut head = row![bold(name).size(13), trust(company, verified)].spacing(8).align_y(Center);
+    let badge: Element<'a, Message> = if verified { trust(company, true) } else if company.starts_with("Not sent") { text(company).size(12).color(AMBER).into() } else { trust(company, false) };
+    let mut head = row![bold(name).size(13), badge].spacing(8).align_y(Center);
     if note {
         head = head.push(label(CARD, "Internal note", AMBER));
     }
@@ -38,9 +38,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
         button(text(value).size(13).center()).width(Fill).padding([5, 4]).style(soft(active)).on_press(message)
     };
     let tabs = container(row![
-        tab(format!("All {}", ids.len()), !app.unread_only && !app.due, Message::UnreadOnly(false)),
+        tab(format!("All {}", ids.len()), !app.unread_only, Message::UnreadOnly(false)),
         tab(format!("Unread {unread}"), app.unread_only, Message::UnreadOnly(true)),
-        tab(format!("Due soon {}", ids.iter().filter(|&&i| i < 3).count()), app.due, Message::DueSoon),
     ])
     .padding(3)
     .style(boxed(surface(), 999.0));
@@ -53,7 +52,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for i in order {
         let m = &app.mail[i];
         let hit = format!("{} {} {}", m.from, m.company, m.subject).to_lowercase().contains(&query);
-        if !hit || (app.unread_only && !m.unread) || (app.due && i > 2) {
+        if !hit || (app.unread_only && !m.unread) {
             continue;
         }
         let name = if app.selected == i { TEAL } else { ink() };
@@ -82,8 +81,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::Sort);
     let left = column![row![search, sort].spacing(8).align_y(Center), tabs, scrollable(container(list).padding(iced::padding::right(12))).height(Fill)].spacing(8).padding(8).width(312);
 
-    if !ids.contains(&app.selected) && ids.is_empty() {
-        let none = container(text(format!("Nothing in {} yet", app.folder)).color(muted())).center(Fill);
+    if ids.is_empty() {
+        let message = if !app.load_error.is_empty() {
+            format!("Couldn't load messages: {}", app.load_error)
+        } else {
+            format!("Nothing in {} yet", app.folder)
+        };
+        let none = container(text(message).color(muted())).center(Fill);
         let panel = row![left, container("").width(1).height(Fill).style(fill(line())), none];
         return container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into();
     }
@@ -101,7 +105,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         step(DOWN, next),
         text(at.map_or_else(|| format!("Moved out of {}", app.folder), |a| format!("{} of {}", a + 1, ids.len()))).size(12).color(muted()),
         space::horizontal(),
-        drop(orb("Hannah Walsh", 16), if app.mine.contains(&i) { "You" } else { "Assign" }, Message::Assign),
+        drop(orb(app.display_name(), 16), if app.mine.contains(&i) { "You" } else { "Assign" }, Message::Assign),
         drop(icon(CLOCK, ink()), if app.snoozed.contains(&i) { "Unsnooze" } else { "Snooze" }, Message::Snooze),
         button(row![icon(CHECK, Color::WHITE), bold(if done { "Reopen" } else { "Resolve" }).size(13)].spacing(6).align_y(Center)).padding([7, 14]).style(primary).on_press(Message::Resolve),
         button(icon(PANEL, muted())).style(soft(false)).on_press(Message::ToggleSidebar),
@@ -111,21 +115,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .height(56)
     .padding([0, 16]);
 
-    let mut badges = row![label(MAIL, "Email", muted())].spacing(16).align_y(Center);
-    let mut thread = column![said(m.from, m.company, m.verified, false, "9:14 AM", m.body)].spacing(24);
-    if i == 0 {
-        badges = badges.push(label(ALERT, "Urgent", RED)).push(
-            container(label(CLOCK, "Reply in 14m", AMBER))
-                .padding([3, 8])
-                .style(|_| container::Style { background: Some(Color { a: 0.14, ..AMBER }.into()), border: round(999.0, Color::TRANSPARENT), ..Default::default() }),
-        );
-        thread = thread
-            .push(row![divider(), text("Assigned to Hannah Walsh  9:16 AM").size(12).color(muted()).wrapping(text::Wrapping::None), divider()].spacing(12).align_y(Center))
-            .push(container(said("Jordan Reyes", "Fieldnote", true, true, "9:31 AM", "Confirmed a 30-second timeout. Try exporting one quarter at a time.")).padding(16).style(boxed(surface(), 12.0)))
-            .push(said(m.from, m.company, m.verified, false, "11:38 AM", "Quick follow up: is there a way to split the export by tag in the meantime? Even two smaller files would work."));
-    }
+    let badges = row![label(MAIL, "Email", muted())].spacing(16).align_y(Center);
+    let mut thread = column![said(m.from, m.company, m.verified, false, m.time, m.body)].spacing(24);
     for (_, note, body) in app.sent.iter().filter(|s| s.0 == i) {
-        thread = thread.push(said("Hannah Walsh", "Fieldnote", true, *note, "now", body));
+        thread = thread.push(said(app.display_name(), "Not sent: kept on this PC", false, *note, "now", body));
     }
     let title = column![bold(m.subject).size(20), badges].spacing(8);
 

@@ -1,7 +1,7 @@
 # Local development. See deploy/ for the hosted and private-network setups.
 bind = "127.0.0.1:8787"
 database = "mailroom.db"
-# Verified Postmark sender. The token goes in POSTMARK_SERVER_TOKEN, never in this file.
+# Sender verified with the mail provider. The API key goes in MAIL_API_KEY, never in this file.
 mail_from = "signin@mailroom.com.de"
 
 [[workspace]]

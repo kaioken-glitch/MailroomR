@@ -195,20 +195,14 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         row_of(DASHED, "Unassigned", app.in_folder("Unassigned").len(), None),
         row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
         row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
-        heading("Labels"),
-        row_of(BUG, "Bug", app.in_folder("Bug").len(), None),
-        row_of(CARD, "Billing", app.in_folder("Billing").len(), None),
-        row_of(BULB, "Feature request", app.in_folder("Feature request").len(), None),
-        row_of(CAP, "Onboarding", app.in_folder("Onboarding").len(), None),
-        row_of(KEY, "Account", app.in_folder("Account").len(), None),
         heading("Team"),
         row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
         row_of(SEND, "Compose", 0, Some(Screen::Compose)),
         row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
     ]
     .spacing(2);
-    let who = column![bold("Hannah Walsh").size(13), text(menu::STATUSES[app.status]).size(12).color(muted())];
-    let me = button(row![menu::face("Hannah Walsh", app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
+    let who = column![bold(app.display_name()).size(13), text(menu::STATUSES[app.status]).size(12).color(muted())];
+    let me = button(row![menu::face(app.display_name(), app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
         .width(Fill).padding(8).style(item(app.menu)).on_press(Message::Menu);
 
     container(column![brand, iced::widget::scrollable(nav).height(Fill), me].spacing(8))

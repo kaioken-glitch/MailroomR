@@ -1,0 +1,15 @@
+﻿# Shared hosted server. One process and database serve every company.
+bind = "127.0.0.1:8787"
+allow_plain_http = true
+database = "mailroom.db"
+# Sender verified with the mail provider. The API key goes in MAIL_API_KEY, never in this file.
+mail_from = "support@in.mailroom.com.de"
+
+[[workspace]]
+slug = "mailroom"
+hosts = ["mailroomr.onrender.com"]
+domain = "in.mailroom.com.de"
+owners = ["satori@in.mailroom.com.de"]
+external = ["lightningcyranus@gmail.com"]
+allow_free_mail = true
+shared = ["support@in.mailroom.com.de"]

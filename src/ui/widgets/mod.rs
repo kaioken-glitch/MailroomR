@@ -189,21 +189,37 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
     };
     let heading = |label| container(row![text(label).size(12).color(muted()), icon(DOWN, muted())].spacing(4).align_y(Center)).padding(iced::padding::all(8).top(16));
     let brand = container(row![logo(120), space::horizontal()].align_y(Center)).padding([4, 8]);
-    let nav = column![
-        row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
-        row_of(MINE, "Assigned to me", app.in_folder("Assigned to me").len(), None),
-        row_of(DASHED, "Unassigned", app.in_folder("Unassigned").len(), None),
-        row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
-        row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
-        heading("Team"),
-        row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
-        row_of(SEND, "Compose", 0, Some(Screen::Compose)),
-        row_of(CHECK, "Sent", 0, Some(Screen::Sent)),
-    ]
+    // A personal mailbox has no team, so it gets the short list.
+    let nav = if app.personal {
+        column![
+            row_of(SEND, "Compose", 0, Some(Screen::Compose)),
+            row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
+            row_of(MAIL, "Sent", 0, Some(Screen::Sent)),
+            row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
+            row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
+        ]
+    } else {
+        column![
+            row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
+            row_of(MINE, "Assigned to me", app.in_folder("Assigned to me").len(), None),
+            row_of(DASHED, "Unassigned", app.in_folder("Unassigned").len(), None),
+            row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
+            row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
+            heading("Team"),
+            row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
+            row_of(SEND, "Compose", 0, Some(Screen::Compose)),
+            row_of(CHECK, "Sent", 0, Some(Screen::Sent)),
+            row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
+        ]
+    }
     .spacing(2);
-    // A personal service has no team to manage.
-    let nav = if app.personal { nav } else { nav.push(row_of(USER, "Members", app.pending.len(), Some(Screen::Members))) };
-    let who = column![bold(app.display_name()).size(13), text(menu::STATUSES[app.status]).size(12).color(muted())];
+    let waiting: usize = app.accounts.iter().map(|a| a.unread()).sum();
+    let line = if waiting > 0 {
+        text(format!("{waiting} new in other accounts")).size(12).color(TEAL)
+    } else {
+        text(menu::STATUSES[app.status]).size(12).color(muted())
+    };
+    let who = column![bold(app.display_name()).size(13), line];
     let me = button(row![menu::face(app.display_name(), app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
         .width(Fill).padding(8).style(item(app.menu)).on_press(Message::Menu);
 

@@ -7,6 +7,31 @@ use iced::{Center, Color, Element, Fill};
 
 pub const STATUSES: [&str; 3] = ["Online", "Busy", "Offline"];
 const RED: Color = iced::color!(0xF87171);
+/// Letters of the address that fit beside the copy button.
+pub const ADDRESS_WIDTH: usize = 21;
+const COPY: &str = "M9 9h11v11H9zM5 15H4V4h11v1";
+
+/// A window onto `text` that moves along as `step` grows and wraps around.
+fn marquee(text: &str, width: usize, step: usize) -> String {
+    let length = text.chars().count();
+    if length <= width {
+        return text.to_string();
+    }
+    let gap = "   \u{2022}   ";
+    let around = length + gap.chars().count();
+    text.chars().chain(gap.chars()).cycle().skip(step % around).take(width).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn marquee_wraps_and_leaves_short_text_alone() {
+        assert_eq!(super::marquee("a@b.de", 10, 7), "a@b.de");
+        assert_eq!(super::marquee("abcdef", 3, 0), "abc");
+        assert_eq!(super::marquee("abcdef", 3, 2), "cde");
+        assert_eq!(super::marquee("abcdef", 3, 13), "abc");
+    }
+}
 
 /// Each status differs in shape as well as colour: solid, barred, hollow.
 fn dot<'a>(status: usize, size: f32) -> Element<'a, Message> {
@@ -36,11 +61,24 @@ fn entry<'a>(lead: Element<'a, Message>, label: &'a str, color: Color, on: bool,
 
 /// The open panel, with a click-away layer behind it.
 pub fn menu(app: &App) -> Element<'_, Message> {
-    let header = row![face(app.display_name(), app.status, 36), column![bold(app.display_name()).size(13), text(&app.mailbox).size(12).color(muted())]].spacing(12).align_y(Center).padding(8);
+    let header = row![face(app.display_name(), app.status, 36), column![
+        bold(app.display_name()).size(13),
+        container(text(marquee(&app.mailbox, ADDRESS_WIDTH, app.scroll)).size(12).color(muted()).wrapping(text::Wrapping::None)).width(Fill).clip(true)
+    ].width(Fill),
+    button(icon(if app.copied { CHECK } else { COPY }, if app.copied { TEAL } else { muted() })).padding(6).style(item(false)).on_press(Message::CopyAddress)].spacing(12).align_y(Center).padding(8);
     let mut list = column![header, divider()].spacing(4);
     for (i, label) in STATUSES.into_iter().enumerate() {
         list = list.push(entry(dot(i, 12.0), label, ink(), app.status == i, Message::Status(i)));
     }
+    list = list.push(divider());
+    for (i, other) in app.accounts.iter().enumerate() {
+        let unread = other.unread();
+        let name = text(marquee(&other.mailbox, ADDRESS_WIDTH + 2, 0)).size(12).wrapping(text::Wrapping::None);
+        let count = text(if unread > 0 { format!("{unread} new") } else { String::new() }).size(12).color(TEAL);
+        let line = row![orb(other.mailbox.as_str(), 16), container(name).width(Fill).clip(true), count].spacing(12).align_y(Center);
+        list = list.push(button(line).width(Fill).padding([8, 8]).style(item(false)).on_press(Message::Switch(i)));
+    }
+    list = list.push(entry(icon(USER, muted()), "Add another account", ink(), false, Message::AddAccount));
     let theme = if colors::dark() { "Light theme" } else { "Dark theme" };
     let list = list
         .push(divider())

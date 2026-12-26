@@ -1,6 +1,6 @@
 [package]
 name = "mailroom"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
@@ -9,3 +9,6 @@ iced = { version = "0.14", features = ["image", "svg"] }
 base64 = "0.22"
 rand = "0.8"
 sha2 = "0.10"
+
+[build-dependencies]
+winresource = "0.1"

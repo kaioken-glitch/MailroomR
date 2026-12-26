@@ -1,0 +1,12 @@
+MAILROOM TEST RELEASE
+
+Please read before installing.
+
+1. This is an early test version. It can have faults and can lose messages.
+2. Use test content only. Mail is not end-to-end encrypted, and whoever runs the server can read it.
+3. The service may be changed, reset or switched off at any time.
+4. Do not use it to send spam, abuse, or anything unlawful. Access can be removed.
+5. The server stores your sign-in email address and your messages in order to run the service.
+6. The software is provided as is, without any warranty.
+
+Choose "I accept the agreement" to continue.

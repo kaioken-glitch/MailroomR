@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod accounts;
 mod api;
 mod domain;
 mod theme;
@@ -26,6 +27,11 @@ fn main() -> iced::Result {
         .font(include_bytes!("../assets/Inter_400Regular.ttf").as_slice())
         .font(include_bytes!("../assets/Inter_600SemiBold.ttf").as_slice())
         .default_font(iced::Font::with_name("Inter"))
+        .subscription(App::subscription)
+        .window(iced::window::Settings {
+            icon: iced::window::icon::from_file_data(include_bytes!("../assets/icon.png"), None).ok(),
+            ..Default::default()
+        })
         .window_size((1280.0, 800.0))
         .run()
 }
@@ -65,8 +71,14 @@ pub enum Message {
     NoteMode(bool),
     Send,
     SendNew,
-    Delivered(bool, Result<(), String>),
-    Outbox(Result<Vec<api::Thread>, String>),
+    Tick(std::time::Instant),
+    CopyAddress,
+    Delivered(String, bool, Result<(), String>),
+    Outbox(String, Result<Vec<api::Thread>, String>),
+    Poll,
+    AddAccount,
+    CancelAdd,
+    Switch(usize),
     Sort,
     Status(usize),
     Menu,
@@ -81,9 +93,9 @@ pub enum Message {
     VerifyCode,
     Google,
     Verified(Result<(String, api::Me), String>),
-    Threads(Result<Vec<api::Thread>, String>),
+    Threads(String, Result<Vec<api::Thread>, String>),
     Server(String),
-    Invites(Result<Vec<api::Invite>, String>),
+    Invites(String, Result<Vec<api::Invite>, String>),
     SignOut,
     SignedOut,
     Tab(usize),
@@ -118,6 +130,13 @@ pub struct App {
     pub sending: bool,
     pub send_note: String,
     pub outbox: Vec<api::Thread>,
+    /// When the account menu opened, and how far the address has scrolled since.
+    pub menu_since: Option<std::time::Instant>,
+    pub scroll: usize,
+    pub copied: bool,
+    pub accounts: Vec<accounts::Account>,
+    pub read: std::collections::HashSet<i64>,
+    pub polling: bool,
     pub collapsed: bool,
     pub quiet: bool,
     pub digest: &'static str,
@@ -187,6 +206,12 @@ impl App {
             sending: false,
             send_note: String::new(),
             outbox: Vec::new(),
+            menu_since: None,
+            scroll: 0,
+            copied: false,
+            accounts: Vec::new(),
+            read: Default::default(),
+            polling: false,
             resolved: Vec::new(),
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
@@ -253,7 +278,8 @@ impl App {
         }
         self.sending = true;
         self.send_note = "Sending...".into();
-        iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), move |r| Message::Delivered(reply, r))
+        let key = token.clone();
+        iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), move |r| Message::Delivered(key.clone(), reply, r))
     }
 
     pub fn ids(&self) -> Vec<usize> {
@@ -267,22 +293,29 @@ impl App {
         }
         match message {
             Message::Send if !self.note => return self.submit(true),
+            Message::CopyAddress => {
+                self.copied = true;
+                return iced::clipboard::write(self.mailbox.clone());
+            }
             Message::SendNew => return self.submit(false),
-            Message::Delivered(reply, result) => {
+            Message::Delivered(key, reply, result) => {
+                if self.token.as_ref() != Some(&key) {
+                    if let (Ok(()), Some(a)) = (&result, self.accounts.iter_mut().find(|a| a.token.as_ref() == Some(&key))) {
+                        a.sent_while_away(reply);
+                    }
+                    return Task::none();
+                }
                 self.sending = false;
                 match result {
                     Ok(()) => {
-                        self.send_note = "Sent".into();
                         if reply {
                             self.reply.clear();
                         } else {
                             self.update(Message::Discard);
-                            self.send_note = "Sent".into();
                         }
+                        self.send_note = "Sent".into();
                         // Mail to yourself or a teammate is already in the inbox.
-                        if let Some(t) = self.token.clone() {
-                            return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
-                        }
+                        return accounts::fetch(&self.server, &key);
                     }
                     Err(e) => self.send_note = e,
                 }
@@ -290,16 +323,29 @@ impl App {
             Message::Go(Screen::Sent) => {
                 self.screen = Screen::Sent;
                 if let Some(t) = self.token.clone() {
-                    return Task::perform(api::sent(self.server.clone(), t), Message::Outbox);
+                    let key = t.clone();
+                    return Task::perform(api::sent(self.server.clone(), t), move |r| Message::Outbox(key.clone(), r));
                 }
             }
-            Message::Outbox(Ok(list)) => self.outbox = list,
-            Message::Outbox(Err(e)) => self.send_note = e,
+            Message::Outbox(key, result) if self.token.as_ref() == Some(&key) => match result {
+                Ok(list) => self.outbox = list,
+                Err(e) => self.send_note = e,
+            },
+            Message::Outbox(..) => {}
+            Message::Poll => {
+                let signed_in = self.token.iter().map(|t| accounts::fetch(&self.server, t));
+                let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::fetch(&a.server, t)));
+                let checks: Vec<_> = signed_in.chain(parked).collect();
+                return Task::batch(checks).chain(accounts::wait());
+            }
+            Message::Switch(i) => return self.switch_to(i),
+            Message::CancelAdd => return self.switch_to(self.accounts.len().saturating_sub(1)),
+            Message::AddAccount => self.add_account(),
             Message::Folder(f) => {
                 self.update(Message::Folder(f));
                 // Opening a folder also checks for new mail.
                 if let Some(t) = self.token.clone() {
-                    return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
+                    return accounts::fetch(&self.server, &t);
                 }
             }
             Message::RequestCode => match api::check(&self.server) {
@@ -332,7 +378,13 @@ impl App {
                 Err(e) => self.note_auth = e,
             },
             Message::Verified(Ok((token, me))) => {
+                // A late sign-in must not overwrite whoever is open now.
+                self.add_account();
+                // Signing in to a parked account again replaces its old session.
+                self.accounts.retain(|a| a.mailbox != me.mailbox);
                 self.email = me.email;
+                self.folder = "Inbox";
+                self.read.clear();
                 self.token = Some(token.clone());
                 self.workspace = me.workspace;
                 self.my_role = me.role;
@@ -356,35 +408,45 @@ impl App {
                 self.invite_note.clear();
                 self.note_auth.clear();
                 self.screen = Screen::Support;
-                return Task::perform(api::threads(self.server.clone(), token), Message::Threads);
+                let first = accounts::fetch(&self.server, &token);
+                // One timer serves every account.
+                if !std::mem::replace(&mut self.polling, true) {
+                    return Task::batch([first, accounts::wait()]);
+                }
+                return first;
             }
-            Message::Threads(Ok(list)) => {
-                self.load_error.clear();
-                let open = self.current();
-                self.mail = list
-                    .into_iter()
-                    .map(|t| domain::Mail {
-                        id: t.id,
-                        from: t.from,
-                        company: t.company,
-                        subject: t.subject,
-                        body: t.body,
-                        time: t.time,
-                        unread: t.unread,
-                        verified: t.verified,
-                    })
-                    .collect();
-                self.selected = self.mail.iter().position(|m| Some(m.id) == open).unwrap_or(0);
-            }
-            Message::Threads(Err(e)) => {
-                if e == "Signed out" {
+            Message::Threads(key, result) if self.token.as_ref() == Some(&key) => match result {
+                Ok(list) => {
+                    self.load_error.clear();
+                    let open = self.current();
+                    self.mail = accounts::messages(list, &self.read);
+                    self.selected = self.mail.iter().position(|m| Some(m.id) == open).unwrap_or(0);
+                }
+                Err(e) if e == "Signed out" => {
                     self.token = None;
+                    if !self.accounts.is_empty() {
+                        return self.switch_to(0);
+                    }
                     self.mail.clear();
                     self.pending.clear();
                     self.screen = Screen::MagicLink;
                     self.note_auth = e;
-                } else {
-                    self.load_error = e;
+                }
+                Err(e) => self.load_error = e,
+            },
+            // A reply for a parked account. Anything from a signed-out one is dropped.
+            Message::Threads(key, result) => {
+                if let Some(i) = self.accounts.iter().position(|a| a.token.as_ref() == Some(&key)) {
+                    match result {
+                        Ok(list) => {
+                            let a = &mut self.accounts[i];
+                            a.mail = accounts::messages(list, &a.read);
+                        }
+                        Err(e) if e == "Signed out" => {
+                            self.accounts.remove(i);
+                        }
+                        Err(_) => {}
+                    }
                 }
             }
             Message::CodeSent(Err(e)) | Message::Verified(Err(e)) => self.note_auth = e,
@@ -396,7 +458,11 @@ impl App {
                     self.pending.clear();
                     self.mail.clear();
                     self.my_role.clear();
-                    return Task::perform(api::logout(self.server.clone(), t), |_| Message::SignedOut);
+                    let out = Task::perform(api::logout(self.server.clone(), t), |_| Message::SignedOut);
+                    if !self.accounts.is_empty() {
+                        return Task::batch([out, self.switch_to(0)]);
+                    }
+                    return out;
                 }
             }
             Message::Go(Screen::Inbox) | Message::Go(Screen::Support) => {
@@ -406,47 +472,38 @@ impl App {
                 };
                 self.screen = target;
                 if let Some(t) = self.token.clone() {
-                    return Task::perform(api::threads(self.server.clone(), t), Message::Threads);
+                    return accounts::fetch(&self.server, &t);
                 }
             }
             Message::Go(Screen::Members) => {
                 self.screen = Screen::Members;
                 if let (Some(t), true) = (self.token.clone(), self.manages()) {
-                    return Task::perform(api::invites(self.server.clone(), t), Message::Invites);
+                    let key = t.clone();
+                    return Task::perform(api::invites(self.server.clone(), t), move |r| Message::Invites(key.clone(), r));
                 }
             }
             Message::Invite => {
                 if let Some(t) = self.token.clone() {
                     let email = self.invite.trim().to_string();
-                    return Task::perform(
-                        api::invite(self.server.clone(), t, email, self.invite_role),
-                        Message::Invites,
-                    );
+                    let key = t.clone();
+                    return Task::perform(api::invite(self.server.clone(), t, email, self.invite_role), move |r| Message::Invites(key.clone(), r));
                 }
             }
             Message::Revoke(i) => {
                 if let (Some(t), Some(p)) = (self.token.clone(), self.pending.get(i)) {
-                    return Task::perform(
-                        api::revoke(self.server.clone(), t, p.email.clone()),
-                        Message::Invites,
-                    );
+                    let key = t.clone();
+                    return Task::perform(api::revoke(self.server.clone(), t, p.email.clone()), move |r| Message::Invites(key.clone(), r));
                 }
             }
-            Message::Invites(Ok(list)) => {
-                self.pending = list;
-                self.invite.clear();
-                self.invite_note.clear();
-            }
-            Message::Invites(Err(e)) => {
-                if e == "Signed out" {
-                    self.token = None;
-                    self.pending.clear();
-                    self.screen = Screen::MagicLink;
-                    self.note_auth = e;
-                } else {
-                    self.invite_note = e;
+            Message::Invites(key, result) if self.token.as_ref() == Some(&key) => match result {
+                Ok(list) => {
+                    self.pending = list;
+                    self.invite.clear();
+                    self.invite_note.clear();
                 }
-            }
+                Err(e) => self.invite_note = e,
+            },
+            Message::Invites(..) => {}
             other => self.update(other),
         }
         Task::none()
@@ -477,6 +534,9 @@ impl App {
                     item.unread = false;
                 }
                 self.selected = i;
+                if let Some(id) = self.current() {
+                    self.read.insert(id);
+                }
                 self.reply.clear();
                 self.send_note.clear();
                 self.screen = Screen::Support;
@@ -491,7 +551,17 @@ impl App {
                 self.status = s;
                 self.menu = false;
             }
-            Message::Menu => self.menu = !self.menu,
+            Message::Menu => {
+                self.menu = !self.menu;
+                self.menu_since = None;
+                self.scroll = 0;
+                self.copied = false;
+            }
+            Message::Tick(now) => {
+                let open = now.duration_since(*self.menu_since.get_or_insert(now)).as_millis();
+                // Hold the start of the address for a moment, then move one letter at a time.
+                self.scroll = (open.saturating_sub(1500) / 220) as usize;
+            }
             Message::Password(v) => self.password = v,
             Message::Reveal => self.reveal = !self.reveal,
             Message::InviteRole(r) => self.invite_role = r,
@@ -506,6 +576,7 @@ impl App {
                     self.selected = i;
                     if let Some(item) = self.mail.get_mut(i) {
                         item.unread = false;
+                        self.read.insert(item.id);
                     }
                 }
             }
@@ -542,15 +613,20 @@ impl App {
             | Message::VerifyCode
             | Message::Google
             | Message::Verified(_)
-            | Message::Threads(_)
+            | Message::Threads(..)
+            | Message::Poll
+            | Message::Switch(_)
+            | Message::AddAccount
+            | Message::CancelAdd
             | Message::SignOut
             | Message::SignedOut
             | Message::Invite
             | Message::Revoke(_)
-            | Message::Invites(_)
+            | Message::Invites(..)
             | Message::SendNew
+            | Message::CopyAddress
             | Message::Delivered(..)
-            | Message::Outbox(_) => {}
+            | Message::Outbox(..) => {}
             Message::Server(v) => self.server = v,
             Message::SettingsSearch(v) => self.settings_search = v,
             Message::Workspace(v) => self.workspace = v,
@@ -593,7 +669,14 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         // Signed out: only the login screens can be shown, whatever `screen` says.
         if self.token.is_none() {
-            return signin::view(self);
+            if self.accounts.is_empty() {
+                return signin::view(self);
+            }
+            let back = iced::widget::button(iced::widget::text("\u{2190} Back to my account").size(13))
+                .padding([8, 14])
+                .style(ui::widgets::soft(true))
+                .on_press(Message::CancelAdd);
+            return iced::widget::stack![signin::view(self), iced::widget::container(back).padding(16)].into();
         }
         let page = match self.screen {
             Screen::SignIn | Screen::MagicLink | Screen::Verify => support::view(self),
@@ -613,6 +696,15 @@ impl App {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {
             layout.into()
+        }
+    }
+
+    /// Redraws only while an address that needs scrolling is on screen.
+    fn subscription(&self) -> iced::Subscription<Message> {
+        if self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH {
+            iced::window::frames().map(Message::Tick)
+        } else {
+            iced::Subscription::none()
         }
     }
 

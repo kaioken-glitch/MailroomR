@@ -1,3 +1,4 @@
+use crate::domain::{internal, person, short_time};
 use crate::theme::colors::{TEAL, bg, ink, line, muted, side, surface};
 use crate::ui::widgets::*;
 use crate::{App, Message};
@@ -14,9 +15,13 @@ fn drop<'a>(lead: Element<'a, Message>, value: &'a str, msg: Message) -> Element
     button(row![lead, text(value).size(13), icon(DOWN, muted())].spacing(6).align_y(Center)).padding([6, 10]).style(soft(false)).on_press(msg).into()
 }
 
-fn trust(company: &str, verified: bool) -> Element<'_, Message> {
-    let (mark, color) = if verified { ("Verified", TEAL) } else { ("Unverified", AMBER) };
-    row![text(company).size(12).color(muted()), label(if verified { CHECK } else { ALERT }, mark, color)].spacing(8).align_y(Center).into()
+/// Company mail is marked Internal; only outside senders are Verified or Unverified.
+fn standing(internal: bool, verified: bool) -> (&'static str, &'static str, Color) {
+    match (verified, internal) {
+        (false, _) => (ALERT, "Unverified", AMBER),
+        (true, true) => (USER, "Internal", muted()),
+        (true, false) => (CHECK, "Verified", TEAL),
+    }
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -45,19 +50,27 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let mut list = column![].spacing(4);
     for i in order {
         let m = &app.mail[i];
-        let hit = format!("{} {} {}", m.from, m.company, m.subject).to_lowercase().contains(&query);
+        let who = person(&m.from);
+        let hit = format!("{who} {} {} {}", m.from, m.company, m.subject).to_lowercase().contains(&query);
         if !hit || (app.unread_only && !fresh(i)) {
             continue;
         }
         let open = app.mail.get(app.selected).is_some_and(|o| o.company == m.company);
         let name = if open { TEAL } else if fresh(i) { ink() } else { muted() };
-        let lines = column![
-            row![bold(m.from.as_str()).size(13).color(name), space::horizontal(), text(m.time.as_str()).size(12).color(muted())],
-            container(text(m.subject.as_str()).size(13).color(ink()).wrapping(text::Wrapping::None)).width(Fill).clip(true),
-            trust(&m.company, m.verified),
+        let (mark, _, tone) = standing(internal(&m.company, &app.mailbox), m.verified);
+        let head = row![
+            container(row![bold(who).size(13).color(name).wrapping(text::Wrapping::None), icon(mark, tone)].spacing(6).align_y(Center)).width(Fill).clip(true),
+            text(short_time(&m.time)).size(12).color(muted()),
         ]
-        .spacing(4);
-        list = list.push(button(row![orb(&m.from, 28), lines].spacing(10)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(open)).on_press(Message::Open(i)));
+        .spacing(8)
+        .align_y(Center);
+        let preview = row![
+            bold(m.subject.as_str()).size(13).color(ink()).wrapping(text::Wrapping::None),
+            text(m.body.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None),
+        ]
+        .spacing(8);
+        let lines = column![head, container(preview).width(Fill).clip(true)].spacing(6);
+        list = list.push(button(row![orb(&m.from, 32), lines].spacing(10).align_y(Center)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(open)).on_press(Message::Open(i)));
     }
     let search = container(
         row![
@@ -125,23 +138,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for (_, note) in app.notes.iter().filter(|n| n.0 == got.id) {
             body = body.push(label(CARD, note, AMBER));
         }
-        entries.push((&got.time, got.id, false, bubble(false, &got.from, &got.time, body.into())));
+        entries.push((&got.time, got.id, false, bubble(false, person(&got.from), Some(&got.company), &got.time, body.into())));
     }
     for sent in app.outbox.iter().filter(|x| x.company == m.company) {
         let body = column![bold(sent.subject.as_str()).size(13), text(sent.body.as_str()).size(14)].spacing(6);
-        entries.push((&sent.time, sent.id, true, bubble(true, "You", &sent.time, body.into())));
+        entries.push((&sent.time, sent.id, true, bubble(true, "You".into(), None, &sent.time, body.into())));
     }
     entries.sort_by(|a, b| (a.0, a.2, a.1).cmp(&(b.0, b.2, b.1)));
     let mut thread = column![].spacing(12);
     for (.., entry) in entries {
         thread = thread.push(entry);
     }
-    let title = column![bold(m.from.as_str()).size(20), trust(&m.company, m.verified)].spacing(8);
+    let (mark, word, tone) = standing(internal(&m.company, &app.mailbox), m.verified);
+    let title = column![bold(person(&m.from)).size(20), label(mark, word, tone)].spacing(8);
 
     let mode = |value, note| button(text(value).size(13)).padding([4, 12]).style(soft(app.note == note)).on_press(Message::NoteMode(note));
     let modes = container(row![mode("Reply", false), mode("Internal note", true)]).padding(3).style(boxed(surface(), 999.0));
     let key = |k| container(text(k).size(11).color(muted())).padding([2, 6]).style(boxed(surface(), 6.0));
-    let hint = if app.note { "Add an internal note".to_string() } else { format!("Write a reply to {}", m.from.split(' ').next().unwrap_or("")) };
+    let hint = if app.note { "Add an internal note".to_string() } else { format!("Write a reply to {}", person(&m.from)) };
     let composer = column![
         row![modes, space::horizontal(), text(if app.note || app.send_note.is_empty() { format!("To {}", m.company) } else { app.send_note.clone() }).size(12).color(muted())].align_y(Center),
         text_input(&hint, &app.reply).size(14).on_input(Message::ReplyText).on_submit(Message::Send).padding([16, 4])

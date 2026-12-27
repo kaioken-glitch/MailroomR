@@ -360,7 +360,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .into(),
                 None => text(&p.body).size(14).into(),
             };
-            posts = posts.push(bubble(p.sender == app.mailbox, &p.sender, &p.time, body));
+            posts = posts.push({
+                let mine = p.sender == app.mailbox;
+                let who = if mine { "You".into() } else { crate::domain::person(&p.sender) };
+                bubble(mine, who, (!mine).then_some(p.sender.as_str()), &p.time, body)
+            });
         }
         let composer: Element<'_, Message> = if can_post {
             row![

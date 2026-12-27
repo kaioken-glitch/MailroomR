@@ -1,3 +1,4 @@
+use crate::domain::internal;
 use crate::theme::colors::{TEAL, bg, muted, side};
 use crate::ui::widgets::*;
 use crate::{App, Message};
@@ -10,6 +11,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
     let known = app.mail.iter().find(|m| m.company == app.to);
     let (note, color) = match known {
+        Some(m) if m.verified && internal(&m.company, &app.mailbox) => (format!("{} · Internal", m.company), muted()),
         Some(m) if m.verified => (format!("{} · Verified", m.company), TEAL),
         Some(_) => ("Earlier mail from this address was unverified".to_string(), iced::color!(0xFBBF24)),
         None => (format!("From {}", app.mailbox), muted()),

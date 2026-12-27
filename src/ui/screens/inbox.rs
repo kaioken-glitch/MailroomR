@@ -1,3 +1,4 @@
+use crate::domain::{internal, person};
 use crate::theme::colors::{bg, ink, muted, side, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message};
@@ -37,11 +38,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let mut list = column![];
         for (i, m) in app.mail.iter().enumerate() {
             let dot = container(text(if m.unread { "•" } else { "" }).size(8).color(TEAL)).width(8);
-            let (mark, color) = if m.verified { ("Verified", TEAL) } else { ("Unverified", iced::color!(0xFBBF24)) };
+            let color = match (m.verified, internal(&m.company, &app.mailbox)) {
+                (false, _) => iced::color!(0xFBBF24),
+                (true, true) => muted(),
+                (true, false) => TEAL,
+            };
             let head = row![
-                bold(m.from.as_str()).size(13),
+                bold(person(&m.from)).size(13),
                 icon(TAG, color),
-                text(format!("{} · {mark}", m.company)).size(12).color(color),
                 space::horizontal(),
                 text(m.time.as_str()).size(12).color(muted())
             ]

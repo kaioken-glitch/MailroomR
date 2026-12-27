@@ -174,14 +174,18 @@ pub fn empty<'a>(title: &'a str, hint: &'a str) -> Element<'a, Message> {
 }
 
 /// A chat bubble: the other person's on the left, yours on the right.
-pub fn bubble<'a>(mine: bool, who: &'a str, time: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
+pub fn bubble<'a>(mine: bool, who: String, address: Option<&'a str>, time: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
     let head = iced::widget::row![
-        bold(if mine { "You" } else { who }).size(12).color(if mine { TEAL } else { ink() }),
+        bold(who).size(12).color(if mine { TEAL } else { ink() }),
         iced::widget::text(time).size(11).color(muted())
     ]
     .spacing(8);
+    let mut top = iced::widget::column![head].spacing(2);
+    if let Some(address) = address {
+        top = top.push(iced::widget::text(address).size(12).color(muted()));
+    }
     let color = if mine { tint() } else { surface() };
-    let card = iced::widget::container(iced::widget::column![head, body].spacing(6))
+    let card = iced::widget::container(iced::widget::column![top, body].spacing(6))
         .padding([10, 14])
         .max_width(560)
         .style(boxed(color, 14.0));

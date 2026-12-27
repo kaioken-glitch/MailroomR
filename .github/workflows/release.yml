@@ -1,0 +1,117 @@
+name: Release app
+
+on:
+  push:
+    tags: ["v*"]
+
+env:
+  MAILROOM_DEFAULT_SERVER: https://mailroomr.onrender.com
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, name: linux-x64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, name: macos-apple-silicon }
+          - { os: macos-latest, target: x86_64-apple-darwin, name: macos-intel }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, name: windows-x64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add ${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p out/Mailroom
+          cp target/${{ matrix.target }}/release/mailroom assets/icon.png out/Mailroom/
+          cat > out/Mailroom/install.sh <<'EOF'
+          #!/bin/sh
+          # Installs Mailroom for the current user.
+          set -e
+          cd "$(dirname "$0")"
+          mkdir -p "$HOME/.local/bin" "$HOME/.local/share/applications" "$HOME/.local/share/icons"
+          install -m 755 mailroom "$HOME/.local/bin/mailroom"
+          cp icon.png "$HOME/.local/share/icons/mailroom.png"
+          printf '[Desktop Entry]\nType=Application\nName=Mailroom\nExec="%s"\nIcon=%s\nCategories=Network;Email;\n' \
+            "$HOME/.local/bin/mailroom" "$HOME/.local/share/icons/mailroom.png" > "$HOME/.local/share/applications/mailroom.desktop"
+          echo "Installed. Find Mailroom in your applications menu."
+          EOF
+          chmod +x out/Mailroom/install.sh
+          tar -C out -czf Mailroom-${{ matrix.name }}.tar.gz Mailroom
+
+      - name: Package macOS
+        if: runner.os == 'macOS'
+        run: |
+          app=out/Mailroom.app/Contents
+          mkdir -p "$app/MacOS" "$app/Resources"
+          cp target/${{ matrix.target }}/release/mailroom "$app/MacOS/"
+          sips -s format icns assets/icon.png --out "$app/Resources/icon.icns"
+          cat > "$app/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Mailroom</string>
+            <key>CFBundleIdentifier</key><string>de.com.mailroom.app</string>
+            <key>CFBundleExecutable</key><string>mailroom</string>
+            <key>CFBundleIconFile</key><string>icon</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          EOF
+          # Ad-hoc signature. This is not Apple notarisation.
+          codesign --force --deep -s - out/Mailroom.app
+          ditto -c -k --keepParent out/Mailroom.app Mailroom-${{ matrix.name }}.zip
+
+      - name: Package Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: cp target/${{ matrix.target }}/release/mailroom.exe mailroom.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          if-no-files-found: error
+          path: |
+            Mailroom-*.tar.gz
+            Mailroom-*.zip
+            mailroom.exe
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --prerelease --title "Mailroom ${GITHUB_REF_NAME#v}" --notes "Test release. Not end-to-end encrypted. Test data only."
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber

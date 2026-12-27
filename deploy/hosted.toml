@@ -11,6 +11,6 @@ hosts = ["mailroomr.onrender.com"]
 domain = "in.mailroom.com.de"
 owners = ["satori@in.mailroom.com.de"]
 shared = ["support@in.mailroom.com.de"]
-external = ["lightningcyranus@gmail.com", "mburugeorge692@gmail.com"]
 personal=true
 allow_free_mail = true
+open_signup = true

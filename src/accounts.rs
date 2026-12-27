@@ -31,7 +31,8 @@ pub struct Account {
     subject: String,
     body: text_editor::Content,
     reply: String,
-    outbox: Vec<api::Thread>,
+    pub outbox: Vec<api::Thread>,
+    chat: crate::chat::State,
     pending: Vec<api::Invite>,
 }
 
@@ -72,6 +73,13 @@ pub fn fetch(server: &str, token: &str) -> iced::Task<Message> {
     iced::Task::perform(api::threads(server.to_string(), key.clone()), move |r| Message::Threads(key.clone(), r))
 }
 
+/// Received and sent mail, which together make the conversations.
+pub fn both(server: &str, token: &str) -> iced::Task<Message> {
+    let key = token.to_string();
+    let sent = iced::Task::perform(api::sent(server.to_string(), key.clone()), move |r| Message::Outbox(key.clone(), r));
+    iced::Task::batch([fetch(server, token), sent])
+}
+
 /// Waits off the UI threads, then asks for another check.
 pub fn wait() -> iced::Task<Message> {
     let (done, wait) = iced::futures::channel::oneshot::channel();
@@ -106,6 +114,7 @@ impl App {
         swap(&mut self.reply, &mut a.reply);
         swap(&mut self.outbox, &mut a.outbox);
         swap(&mut self.pending, &mut a.pending);
+        swap(&mut self.chat, &mut a.chat);
     }
 
     fn clear_status(&mut self) {
@@ -133,7 +142,7 @@ impl App {
         self.clear_status();
         self.screen = Screen::Support;
         match &self.token {
-            Some(t) => fetch(&self.server, t),
+            Some(t) => both(&self.server, t),
             None => iced::Task::none(),
         }
     }

@@ -171,7 +171,7 @@ fn google_flow(server: &str) -> Result<(String, Me), String> {
     signed_in(server, token)
 }
 
-fn open_browser(url: &str) -> Result<(), String> {
+pub fn open_browser(url: &str) -> Result<(), String> {
     let (program, args): (&str, &[&str]) = if cfg!(windows) {
         ("rundll32", &["url.dll,FileProtocolHandler"])
     } else if cfg!(target_os = "macos") {
@@ -228,6 +228,50 @@ pub async fn invite(server: String, token: String, email: String, role: &'static
 
 pub async fn revoke(server: String, token: String, email: String) -> Result<Vec<Invite>, String> {
     invite_list(read(request("POST", &server, "/invites/revoke", Some(&token)).send_json(ureq::json!({ "email": email })))?)
+}
+
+#[derive(Debug, Clone)]
+pub struct Post {
+    pub sender: String,
+    pub body: String,
+    pub time: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub id: i64,
+    pub name: String,
+    pub broadcast: bool,
+    pub admin: bool,
+    pub members: Vec<String>,
+    pub posts: Vec<Post>,
+}
+
+pub async fn groups(server: String, token: String) -> Result<Vec<Group>, String> {
+    let all = json(read(request("GET", &server, "/groups", Some(&token)).call())?)?;
+    let items = |v: &ureq::serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    Ok(items(&all)
+        .iter()
+        .map(|g| Group {
+            id: g["id"].as_i64().unwrap_or(0),
+            name: text(g, "name"),
+            broadcast: g["broadcast"].as_bool().unwrap_or(false),
+            admin: g["admin"].as_bool().unwrap_or(false),
+            members: items(&g["members"]).iter().filter_map(|m| m.as_str().map(str::to_string)).collect(),
+            posts: items(&g["posts"]).iter().map(|p| Post { sender: text(p, "sender"), body: text(p, "body"), time: text(p, "time") }).collect(),
+        })
+        .collect())
+}
+
+pub async fn create_group(server: String, token: String, name: String, members: Vec<String>, broadcast: bool) -> Result<i64, String> {
+    let body = ureq::json!({ "name": name, "members": members, "broadcast": broadcast });
+    let id = read(request("POST", &server, "/groups", Some(&token)).send_json(body))?;
+    id.trim().parse().map_err(|_| "Unexpected reply from the server".to_string())
+}
+
+pub async fn post_message(server: String, token: String, group: i64, body: String) -> Result<(), String> {
+    let path = format!("/groups/{group}/messages");
+    read(request("POST", &server, &path, Some(&token)).send_json(ureq::json!({ "body": body }))).map(|_| ())
 }
 
 pub async fn send(server: String, token: String, to: String, subject: String, body: String) -> Result<(), String> {

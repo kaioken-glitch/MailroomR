@@ -241,3 +241,26 @@ fn personal_mode_gives_private_addresses_and_delivers_locally() {
     let to: String = db.query_row("SELECT recipient FROM threads", [], |r| r.get(0)).unwrap();
     assert!(visible(w, &other, &to) && !visible(w, &ann, &to));
 }
+
+#[test]
+fn chats_are_members_only_and_broadcasts_admin_only() {
+    let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = open(":memory:").unwrap();
+    let account = |email: &str| {
+        let mailbox = personal::mailbox(&db, w, email).unwrap();
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }
+    };
+    let (ann, bob, eve) = (account("ann@gmail.com"), account("bob@gmail.com"), account("eve@gmail.com"));
+    let group = |broadcast, member: &str| chat::NewGroup { name: "Ops".into(), members: vec![member.into()], broadcast };
+    assert!(chat::create(&db, w, &ann, group(false, "ghost@acme.co.ke")).is_err());
+    let open_chat = chat::create(&db, w, &ann, group(false, "bob@acme.co.ke")).unwrap();
+    let news = chat::create(&db, w, &ann, group(true, "bob@acme.co.ke")).unwrap();
+    assert!(chat::post(&db, w, &bob, open_chat, "hi").is_ok());
+    assert_eq!(chat::post(&db, w, &bob, news, "hi").unwrap_err().0, StatusCode::FORBIDDEN);
+    assert_eq!(chat::post(&db, w, &eve, open_chat, "hi").unwrap_err().0, StatusCode::NOT_FOUND);
+    assert!(chat::post(&db, w, &ann, news, "release is out").is_ok());
+    assert!(chat::list(&db, w, &eve).unwrap().is_empty());
+    let seen = chat::list(&db, w, &bob).unwrap();
+    assert_eq!((seen.len(), seen[0].id, seen[0].admin, seen[0].posts.len()), (2, news, false, 1));
+}

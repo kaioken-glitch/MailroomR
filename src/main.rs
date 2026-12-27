@@ -2,6 +2,7 @@
 
 mod accounts;
 mod api;
+mod chat;
 mod domain;
 mod theme;
 mod ui;
@@ -47,6 +48,7 @@ pub enum Screen {
     Members,
     Settings,
     Sent,
+    Chat,
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,7 @@ pub enum Message {
     AddAccount,
     CancelAdd,
     Switch(usize),
+    Chat(chat::Msg),
     Sort,
     Status(usize),
     Menu,
@@ -137,6 +140,8 @@ pub struct App {
     pub accounts: Vec<accounts::Account>,
     pub read: std::collections::HashSet<i64>,
     pub polling: bool,
+    pub chat: chat::State,
+    pub chat_polling: bool,
     pub collapsed: bool,
     pub quiet: bool,
     pub digest: &'static str,
@@ -212,6 +217,8 @@ impl App {
             accounts: Vec::new(),
             read: Default::default(),
             polling: false,
+            chat: Default::default(),
+            chat_polling: false,
             resolved: Vec::new(),
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
@@ -262,6 +269,22 @@ impl App {
     /// The ID of the open message.
     pub fn current(&self) -> Option<i64> {
         self.mail.get(self.selected).map(|m| m.id)
+    }
+
+    /// IDs of every message from the open sender, the open one first.
+    pub fn conversation(&self) -> Vec<i64> {
+        let Some(open) = self.mail.get(self.selected) else { return Vec::new() };
+        let others = self.mail.iter().filter(|m| m.company == open.company && m.id != open.id);
+        std::iter::once(open.id).chain(others.map(|m| m.id)).collect()
+    }
+
+    fn mark_read(&mut self) {
+        for id in self.conversation() {
+            self.read.insert(id);
+            if let Some(m) = self.mail.iter_mut().find(|m| m.id == id) {
+                m.unread = false;
+            }
+        }
     }
 
     fn submit(&mut self, reply: bool) -> iced::Task<Message> {
@@ -315,11 +338,13 @@ impl App {
                         }
                         self.send_note = "Sent".into();
                         // Mail to yourself or a teammate is already in the inbox.
-                        return accounts::fetch(&self.server, &key);
+                        return accounts::both(&self.server, &key);
                     }
                     Err(e) => self.send_note = e,
                 }
             }
+            Message::Chat(msg) => return self.chat_update(msg),
+            Message::Go(Screen::Chat) => return self.open_chat(),
             Message::Go(Screen::Sent) => {
                 self.screen = Screen::Sent;
                 if let Some(t) = self.token.clone() {
@@ -331,10 +356,14 @@ impl App {
                 Ok(list) => self.outbox = list,
                 Err(e) => self.send_note = e,
             },
-            Message::Outbox(..) => {}
+            Message::Outbox(key, result) => {
+                if let (Ok(list), Some(a)) = (result, self.accounts.iter_mut().find(|a| a.token.as_ref() == Some(&key))) {
+                    a.outbox = list;
+                }
+            }
             Message::Poll => {
-                let signed_in = self.token.iter().map(|t| accounts::fetch(&self.server, t));
-                let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::fetch(&a.server, t)));
+                let signed_in = self.token.iter().map(|t| accounts::both(&self.server, t));
+                let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::both(&a.server, t)));
                 let checks: Vec<_> = signed_in.chain(parked).collect();
                 return Task::batch(checks).chain(accounts::wait());
             }
@@ -408,7 +437,8 @@ impl App {
                 self.invite_note.clear();
                 self.note_auth.clear();
                 self.screen = Screen::Support;
-                let first = accounts::fetch(&self.server, &token);
+                self.chat = Default::default();
+                let first = accounts::both(&self.server, &token);
                 // One timer serves every account.
                 if !std::mem::replace(&mut self.polling, true) {
                     return Task::batch([first, accounts::wait()]);
@@ -520,11 +550,7 @@ impl App {
                     }
                 }
             }
-            Message::Resolve => {
-                if let Some(id) = self.current() {
-                    toggle(&mut self.resolved, id);
-                }
-            }
+            Message::Resolve => toggle_all(&self.conversation(), &mut self.resolved),
             Message::Go(s) => self.screen = s,
             Message::ToggleDark => theme::colors::toggle(),
             Message::Email(v) => self.email = v,
@@ -534,9 +560,7 @@ impl App {
                     item.unread = false;
                 }
                 self.selected = i;
-                if let Some(id) = self.current() {
-                    self.read.insert(id);
-                }
+                self.mark_read();
                 self.reply.clear();
                 self.send_note.clear();
                 self.screen = Screen::Support;
@@ -598,16 +622,8 @@ impl App {
                 self.settings_search.clear();
             }
             Message::ToggleSidebar => self.collapsed = !self.collapsed,
-            Message::Snooze => {
-                if let Some(id) = self.current() {
-                    toggle(&mut self.snoozed, id);
-                }
-            }
-            Message::Assign => {
-                if let Some(id) = self.current() {
-                    toggle(&mut self.mine, id);
-                }
-            }
+            Message::Snooze => toggle_all(&self.conversation(), &mut self.snoozed),
+            Message::Assign => toggle_all(&self.conversation(), &mut self.mine),
             Message::RequestCode
             | Message::CodeSent(_)
             | Message::VerifyCode
@@ -615,6 +631,7 @@ impl App {
             | Message::Verified(_)
             | Message::Threads(..)
             | Message::Poll
+            | Message::Chat(_)
             | Message::Switch(_)
             | Message::AddAccount
             | Message::CancelAdd
@@ -685,6 +702,7 @@ impl App {
             Screen::Compose => compose::view(self),
             Screen::Members => members::view(self),
             Screen::Sent => sent::view(self),
+            Screen::Chat => chat::view(self),
             Screen::Settings => settings::view(self),
         };
         let layout = if self.collapsed && self.screen == Screen::Support {
@@ -713,11 +731,12 @@ impl App {
     }
 }
 
-fn toggle(list: &mut Vec<i64>, id: i64) {
-    match list.iter().position(|&x| x == id) {
-        Some(p) => {
-            list.remove(p);
-        }
-        None => list.push(id),
+/// Marks a whole conversation, or clears it if the open message is already marked.
+fn toggle_all(ids: &[i64], list: &mut Vec<i64>) {
+    let Some(first) = ids.first() else { return };
+    let marked = list.contains(first);
+    list.retain(|x| !ids.contains(x));
+    if !marked {
+        list.extend_from_slice(ids);
     }
 }

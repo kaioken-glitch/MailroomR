@@ -19,20 +19,14 @@ fn trust(company: &str, verified: bool) -> Element<'_, Message> {
     row![text(company).size(12).color(muted()), label(if verified { CHECK } else { ALERT }, mark, color)].spacing(8).align_y(Center).into()
 }
 
-fn said<'a>(name: &'a str, company: &'a str, verified: bool, note: bool, time: &'a str, body: &'a str) -> Element<'a, Message> {
-    let badge: Element<'a, Message> = if verified { trust(company, true) } else if company.starts_with("Note") { text(company).size(12).color(AMBER).into() } else { trust(company, false) };
-    let mut head = row![bold(name).size(13), badge].spacing(8).align_y(Center);
-    if note {
-        head = head.push(label(CARD, "Internal note", AMBER));
-    }
-    head = head.push(space::horizontal()).push(text(time).size(12).color(muted()));
-    row![orb(name, 24), column![head, text(body).size(14)].spacing(8)].spacing(8).into()
-}
-
 pub fn view(app: &App) -> Element<'_, Message> {
     let query = app.search.to_lowercase();
     let ids = app.ids();
-    let unread = ids.iter().filter(|&&i| app.mail[i].unread).count();
+    // One row per sender, standing for their newest message.
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<usize> = ids.into_iter().filter(|&i| seen.insert(app.mail[i].company.as_str())).collect();
+    let fresh = |i: usize| app.mail.iter().any(|m| m.unread && m.company == app.mail[i].company);
+    let unread = ids.iter().filter(|&&i| fresh(i)).count();
 
     let tab = |value: String, active: bool, message: Message| {
         button(text(value).size(13).center()).width(Fill).padding([5, 4]).style(soft(active)).on_press(message)
@@ -52,17 +46,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for i in order {
         let m = &app.mail[i];
         let hit = format!("{} {} {}", m.from, m.company, m.subject).to_lowercase().contains(&query);
-        if !hit || (app.unread_only && !m.unread) {
+        if !hit || (app.unread_only && !fresh(i)) {
             continue;
         }
-        let name = if app.selected == i { TEAL } else { ink() };
+        let open = app.mail.get(app.selected).is_some_and(|o| o.company == m.company);
+        let name = if open { TEAL } else if fresh(i) { ink() } else { muted() };
         let lines = column![
             row![bold(m.from.as_str()).size(13).color(name), space::horizontal(), text(m.time.as_str()).size(12).color(muted())],
             container(text(m.subject.as_str()).size(13).color(ink()).wrapping(text::Wrapping::None)).width(Fill).clip(true),
             trust(&m.company, m.verified),
         ]
         .spacing(4);
-        list = list.push(button(row![orb(&m.from, 28), lines].spacing(10)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(app.selected == i)).on_press(Message::Open(i)));
+        list = list.push(button(row![orb(&m.from, 28), lines].spacing(10)).width(Fill).padding(if app.compact { 4 } else { 10 }).style(item(open)).on_press(Message::Open(i)));
     }
     let search = container(
         row![
@@ -94,18 +89,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let i = app.selected;
     let m = &app.mail[i];
-    let at = ids.iter().position(|&x| x == i);
+    let at = ids.iter().position(|&x| app.mail[x].company == m.company);
     let prev = at.and_then(|a| a.checked_sub(1)).map_or(i, |a| ids[a]);
     let next = at.and_then(|a| ids.get(a + 1)).copied().unwrap_or(i);
     let step = |path: &str, to: usize| button(icon(path, muted())).padding(6).style(item(false)).on_press(Message::Open(to));
     let done = app.resolved.contains(&m.id);
     let primary = |_: &iced::Theme, _| button::Style { background: Some(TEAL.into()), text_color: Color::WHITE, border: round(999.0, TEAL), ..Default::default() };
+    let assign: Element<'_, Message> = if app.personal {
+        space::horizontal().width(0).into()
+    } else {
+        drop(orb(app.display_name(), 16), if app.mine.contains(&m.id) { "You" } else { "Assign" }, Message::Assign).into()
+    };
     let toolbar = row![
         step(UP, prev),
         step(DOWN, next),
         text(at.map_or_else(|| format!("Moved out of {}", app.folder), |a| format!("{} of {}", a + 1, ids.len()))).size(12).color(muted()),
         space::horizontal(),
-        drop(orb(app.display_name(), 16), if app.mine.contains(&m.id) { "You" } else { "Assign" }, Message::Assign),
+        assign,
         drop(icon(CLOCK, ink()), if app.snoozed.contains(&m.id) { "Unsnooze" } else { "Snooze" }, Message::Snooze),
         button(row![icon(CHECK, Color::WHITE), bold(if done { "Reopen" } else { "Resolve" }).size(13)].spacing(6).align_y(Center)).padding([7, 14]).style(primary).on_press(Message::Resolve),
         button(icon(PANEL, muted())).style(soft(false)).on_press(Message::ToggleSidebar),
@@ -115,12 +115,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .height(56)
     .padding([0, 16]);
 
-    let badges = row![label(MAIL, "Email", muted())].spacing(16).align_y(Center);
-    let mut thread = column![said(&m.from, &m.company, m.verified, false, &m.time, &m.body)].spacing(24);
-    for (_, body) in app.notes.iter().filter(|s| s.0 == m.id) {
-        thread = thread.push(said(app.display_name(), "Note: kept on this PC", false, true, "now", body));
+    // Their mail and your replies, oldest first. Times are "YYYY-MM-DD HH:MM UTC", so they sort as text.
+    let mut entries: Vec<(&str, i64, bool, Element<'_, Message>)> = Vec::new();
+    for got in app.mail.iter().filter(|x| x.company == m.company) {
+        let mut body = column![bold(got.subject.as_str()).size(13), text(got.body.as_str()).size(14)].spacing(6);
+        if !got.verified {
+            body = body.push(label(ALERT, "Sender not verified", AMBER));
+        }
+        for (_, note) in app.notes.iter().filter(|n| n.0 == got.id) {
+            body = body.push(label(CARD, note, AMBER));
+        }
+        entries.push((&got.time, got.id, false, bubble(false, &got.from, &got.time, body.into())));
     }
-    let title = column![bold(m.subject.as_str()).size(20), badges].spacing(8);
+    for sent in app.outbox.iter().filter(|x| x.company == m.company) {
+        let body = column![bold(sent.subject.as_str()).size(13), text(sent.body.as_str()).size(14)].spacing(6);
+        entries.push((&sent.time, sent.id, true, bubble(true, "You", &sent.time, body.into())));
+    }
+    entries.sort_by(|a, b| (a.0, a.2, a.1).cmp(&(b.0, b.2, b.1)));
+    let mut thread = column![].spacing(12);
+    for (.., entry) in entries {
+        thread = thread.push(entry);
+    }
+    let title = column![bold(m.from.as_str()).size(20), trust(&m.company, m.verified)].spacing(8);
 
     let mode = |value, note| button(text(value).size(13)).padding([4, 12]).style(soft(app.note == note)).on_press(Message::NoteMode(note));
     let modes = container(row![mode("Reply", false), mode("Internal note", true)]).padding(3).style(boxed(surface(), 999.0));
@@ -145,7 +161,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let right = column![
         toolbar,
         divider(),
-        scrollable(container(column![title, thread].spacing(32)).padding([24, 40])).height(Fill),
+        container(title).padding([16, 40]),
+        divider(),
+        scrollable(container(thread).padding([16, 40])).height(Fill).anchor_bottom(),
         container(container(composer).padding(12).style(boxed(bg(), 16.0))).padding(iced::padding::all(24).top(8)),
     ]
     .width(Fill);

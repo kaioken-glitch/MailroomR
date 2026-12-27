@@ -1,5 +1,6 @@
 //! Sign-in server. Speaks plain HTTP and is meant to sit on loopback behind a TLS proxy.
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
+mod chat;
 mod config;
 mod google;
 mod inbound;
@@ -217,7 +218,10 @@ fn open(path: &str) -> rusqlite::Result<Connection> {
              verified INTEGER NOT NULL DEFAULT 0
          );
          CREATE TABLE IF NOT EXISTS mailboxes(workspace TEXT, email TEXT, handle TEXT, PRIMARY KEY(workspace,email), UNIQUE(workspace,handle));
-         CREATE TABLE IF NOT EXISTS sent(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, owner TEXT, recipient TEXT, subject TEXT, body TEXT, at INT);",
+         CREATE TABLE IF NOT EXISTS sent(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, owner TEXT, recipient TEXT, subject TEXT, body TEXT, at INT);
+         CREATE TABLE IF NOT EXISTS chat_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, name TEXT, broadcast INT);
+         CREATE TABLE IF NOT EXISTS chat_members(group_id INT, mailbox TEXT, admin INT, PRIMARY KEY(group_id, mailbox));
+         CREATE TABLE IF NOT EXISTS chat_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, sender TEXT, body TEXT, sent_at TEXT);",
     )?;
     // Columns added for inbound mail.
     let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='recipient'", [], |r| r.get(0))?;
@@ -476,6 +480,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/threads", get(threads))
         .route("/send", post(personal::send))
         .route("/sent", get(personal::sent))
+        .route("/groups", get(chat::get_groups).post(chat::post_group))
+        .route("/groups/:id/messages", post(chat::post_message))
         .route("/webhooks/postmark/inbound", post(inbound::receive))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))

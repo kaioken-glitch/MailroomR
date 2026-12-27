@@ -173,6 +173,22 @@ pub fn empty<'a>(title: &'a str, hint: &'a str) -> Element<'a, Message> {
         .into()
 }
 
+/// A chat bubble: the other person's on the left, yours on the right.
+pub fn bubble<'a>(mine: bool, who: &'a str, time: &'a str, body: Element<'a, Message>) -> Element<'a, Message> {
+    let head = iced::widget::row![
+        bold(if mine { "You" } else { who }).size(12).color(if mine { TEAL } else { ink() }),
+        iced::widget::text(time).size(11).color(muted())
+    ]
+    .spacing(8);
+    let color = if mine { tint() } else { surface() };
+    let card = iced::widget::container(iced::widget::column![head, body].spacing(6))
+        .padding([10, 14])
+        .max_width(560)
+        .style(boxed(color, 14.0));
+    let line = iced::widget::container(card).width(iced::Fill);
+    if mine { line.align_right(iced::Fill).into() } else { line.into() }
+}
+
 pub fn sidebar(app: &App) -> Element<'_, Message> {
     let row_of = |path: &str, label: &'static str, count: usize, screen: Option<Screen>| {
         let active = match screen {
@@ -195,6 +211,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             row_of(SEND, "Compose", 0, Some(Screen::Compose)),
             row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
             row_of(MAIL, "Sent", 0, Some(Screen::Sent)),
+            row_of(USER, "Chat & groups", 0, Some(Screen::Chat)),
             row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
             row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
         ]
@@ -209,6 +226,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
             row_of(SEND, "Compose", 0, Some(Screen::Compose)),
             row_of(CHECK, "Sent", 0, Some(Screen::Sent)),
+            row_of(USER, "Chat & groups", 0, Some(Screen::Chat)),
             row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
         ]
     }

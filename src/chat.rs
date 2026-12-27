@@ -1,11 +1,12 @@
 //! Chat page: direct chats, groups, broadcast groups and call links.
 use crate::api;
+use crate::team::{self, Team, STATUSES};
 use crate::theme::colors::{bg, ink, line, muted, side, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Task};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CALL_BASE: &str = "https://meet.jit.si/mailroom-";
 const VOICE_ONLY: &str = "#config.startWithVideoMuted=true";
@@ -21,6 +22,8 @@ pub struct State {
     broadcast: bool,
     busy: bool,
     note: String,
+    team: Team,
+    typed: Option<Instant>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,7 +42,22 @@ pub enum Msg {
     Create,
     Created(String, Result<i64, String>),
     Call(bool),
-    Join(String),
+    OpenLink(String),
+    Join,
+    Leave,
+    NextStatus,
+    Pause,
+    Seen(i64, Result<Vec<api::Seen>, String>),
+    Tab(bool),
+    Folders(i64, Result<Vec<api::Item>, String>),
+    Toggle(i64),
+    TopLevel,
+    Sort(bool),
+    ItemName(String),
+    ItemLink(String),
+    AddItem,
+    Remove(i64),
+    Changed(String, Result<(), String>),
 }
 
 /// The call link in a message, only if it is one this app makes. Other links are never opened.
@@ -65,6 +83,22 @@ fn wait() -> Task<Message> {
 }
 
 impl App {
+    /// Checks in to the open group and fetches who else is there, plus its folders if shown.
+    fn live(&self) -> Task<Message> {
+        let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+        let t = &self.chat.team;
+        let typing = self.chat.typed.is_some_and(|at| at.elapsed() < Duration::from_secs(5));
+        let beat = Task::perform(
+            api::presence(self.server.clone(), token.clone(), group, !t.left, STATUSES[t.status], typing),
+            move |r| Message::Chat(Msg::Seen(group, r)),
+        );
+        if !t.folders_tab {
+            return beat;
+        }
+        let folders = Task::perform(api::folders(self.server.clone(), token, group), move |r| Message::Chat(Msg::Folders(group, r)));
+        Task::batch([beat, folders])
+    }
+
     pub fn open_chat(&mut self) -> Task<Message> {
         self.screen = Screen::Chat;
         self.chat.note.clear();
@@ -96,7 +130,8 @@ impl App {
         let mine = |key: &String| self.token.as_ref() == Some(key);
         match msg {
             Msg::Tick => match (&self.screen, self.token.clone()) {
-                (Screen::Chat, Some(t)) => return Task::batch([load(&self.server, &t), wait()]),
+                (Screen::Chat, Some(_)) if self.chat.team.paused => return wait(),
+                (Screen::Chat, Some(t)) => return Task::batch([load(&self.server, &t), self.live(), wait()]),
                 _ => self.chat_polling = false,
             },
             Msg::Loaded(key, result) if mine(&key) => match result {
@@ -104,6 +139,7 @@ impl App {
                     self.chat.groups = groups;
                     if self.chat.open.is_none() {
                         self.chat.open = self.chat.groups.first().map(|g| g.id);
+                        return self.live();
                     }
                 }
                 Err(e) => self.chat.note = e,
@@ -113,8 +149,82 @@ impl App {
                 self.chat.creating = false;
                 self.chat.draft.clear();
                 self.chat.note.clear();
+                self.chat.typed = None;
+                // Live settings carry over; what was loaded for the last group does not.
+                let old = std::mem::take(&mut self.chat.team);
+                self.chat.team = Team { left: old.left, paused: old.paused, status: old.status, newest_first: old.newest_first, ..Default::default() };
+                return self.live();
             }
-            Msg::Draft(v) => self.chat.draft = v,
+            Msg::Draft(v) => {
+                self.chat.draft = v;
+                self.chat.typed = Some(Instant::now());
+            }
+            Msg::Join => {
+                self.chat.team.left = false;
+                return self.live();
+            }
+            Msg::Leave => {
+                self.chat.team.left = true;
+                return self.live();
+            }
+            Msg::NextStatus => {
+                self.chat.team.status = (self.chat.team.status + 1) % STATUSES.len();
+                return self.live();
+            }
+            Msg::Pause => self.chat.team.paused = !self.chat.team.paused,
+            Msg::Seen(group, Ok(seen)) if self.chat.open == Some(group) => self.chat.team.seen = seen,
+            Msg::Folders(group, Ok(items)) if self.chat.open == Some(group) => self.chat.team.items = items,
+            Msg::Seen(..) | Msg::Folders(..) => {}
+            Msg::Tab(folders) => {
+                self.chat.team.folders_tab = folders;
+                return self.live();
+            }
+            Msg::Toggle(id) => {
+                if !self.chat.team.open.remove(&id) {
+                    self.chat.team.open.insert(id);
+                }
+                self.chat.team.into = id;
+            }
+            Msg::TopLevel => self.chat.team.into = 0,
+            Msg::Sort(newest) => self.chat.team.newest_first = newest,
+            Msg::ItemName(v) => self.chat.team.name = v,
+            Msg::ItemLink(v) => self.chat.team.link = v,
+            Msg::AddItem => {
+                let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+                if self.chat.busy || self.chat.team.name.trim().is_empty() {
+                    return Task::none();
+                }
+                self.chat.busy = true;
+                let key = token.clone();
+                let t = &self.chat.team;
+                return Task::perform(
+                    api::add_item(self.server.clone(), token, group, t.into, t.name.clone(), t.link.clone()),
+                    move |r| Message::Chat(Msg::Changed(key.clone(), r)),
+                );
+            }
+            Msg::Remove(item) => {
+                let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+                if self.chat.team.into == item {
+                    self.chat.team.into = 0;
+                }
+                let key = token.clone();
+                return Task::perform(api::remove_item(self.server.clone(), token, group, item), move |r| {
+                    Message::Chat(Msg::Changed(key.clone(), r))
+                });
+            }
+            Msg::Changed(key, result) if mine(&key) => {
+                self.chat.busy = false;
+                match result {
+                    Ok(()) => {
+                        self.chat.note.clear();
+                        self.chat.team.name.clear();
+                        self.chat.team.link.clear();
+                        return self.live();
+                    }
+                    Err(e) => self.chat.note = e,
+                }
+            }
+            Msg::Changed(..) => {}
             Msg::Send => return self.post(self.chat.draft.clone(), None),
             Msg::Call(video) => {
                 let room: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
@@ -135,7 +245,8 @@ impl App {
                     Err(e) => self.chat.note = e,
                 }
             }
-            Msg::Join(link) => self.chat.note = api::open_browser(&link).err().unwrap_or_default(),
+            Msg::OpenLink(link) if link.starts_with("https://") => self.chat.note = api::open_browser(&link).err().unwrap_or_default(),
+            Msg::OpenLink(_) => {}
             Msg::New => {
                 self.chat.creating = !self.chat.creating;
                 self.chat.note.clear();
@@ -227,23 +338,23 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let call = |label, video| {
             button(text(label).size(13)).padding([7, 14]).style(soft(true)).on_press_maybe(can_post.then_some(Message::Chat(Msg::Call(video))))
         };
-        let header = row![
-            column![bold(title(app, g)).size(16), text(format!("{} people: {}", g.members.len(), g.members.join(", "))).size(12).color(muted()).wrapping(text::Wrapping::None)]
-                .spacing(2)
-                .width(Fill)
-                .clip(true),
-            call("Voice call", false),
-            call("Video call", true),
+        let tab = |label, folders| {
+            button(text(label).size(13)).padding([6, 14]).style(soft(chat.team.folders_tab == folders)).on_press(Message::Chat(Msg::Tab(folders)))
+        };
+        let header = column![
+            team::card(title(app, g), g, &app.mailbox, &chat.team),
+            row![tab("Messages", false), tab("Project folders", true), space::horizontal(), call("Voice call", false), call("Video call", true)]
+                .spacing(8)
+                .align_y(Center),
         ]
-        .spacing(8)
-        .align_y(Center)
+        .spacing(10)
         .padding([10, 16]);
         let mut posts = column![].spacing(10);
         for p in &g.posts {
             let body: Element<'_, Message> = match call_link(&p.body) {
                 Some(link) => column![
                     text(if p.body.starts_with("Voice") { "Voice call" } else { "Video call" }).size(14),
-                    button(text("Join in browser").size(13)).padding([6, 12]).style(primary).on_press(Message::Chat(Msg::Join(link.to_string()))),
+                    button(text("Join in browser").size(13)).padding([6, 12]).style(primary).on_press(Message::Chat(Msg::OpenLink(link.to_string()))),
                 ]
                 .spacing(6)
                 .into(),
@@ -266,14 +377,16 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             text("Only the admin can post here.").size(13).color(muted()).into()
         };
-        column![
-            header,
-            divider(),
-            scrollable(container(posts).padding([16, 24])).height(Fill).anchor_bottom(),
-            column![text(&chat.note).size(12).color(muted()), composer].spacing(4).padding(16),
-        ]
-        .width(Fill)
-        .into()
+        let below: Element<'_, Message> = if chat.team.folders_tab {
+            column![team::folders(&chat.team, &app.mailbox, g.admin, can_post), container(text(&chat.note).size(12).color(muted())).padding([0, 16])].into()
+        } else {
+            column![
+                scrollable(container(posts).padding([16, 24])).height(Fill).anchor_bottom(),
+                column![text(&chat.note).size(12).color(muted()), composer].spacing(4).padding(16),
+            ]
+            .into()
+        };
+        column![header, divider(), below].width(Fill).into()
     } else {
         let hint = if chat.note.is_empty() { "Start a chat or a group" } else { &chat.note };
         container(text(hint).color(muted())).center(Fill).into()

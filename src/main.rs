@@ -3,6 +3,7 @@
 mod accounts;
 mod api;
 mod chat;
+mod team;
 mod domain;
 mod theme;
 mod ui;

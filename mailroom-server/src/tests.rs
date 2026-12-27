@@ -264,3 +264,28 @@ fn chats_are_members_only_and_broadcasts_admin_only() {
     let seen = chat::list(&db, w, &bob).unwrap();
     assert_eq!((seen.len(), seen[0].id, seen[0].admin, seen[0].posts.len()), (2, news, false, 1));
 }
+
+#[test]
+fn presence_and_folders_are_members_only() {
+    let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = open(":memory:").unwrap();
+    let account = |email: &str| {
+        let mailbox = personal::mailbox(&db, w, email).unwrap();
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }
+    };
+    let (ann, bob, eve) = (account("ann@gmail.com"), account("bob@gmail.com"), account("eve@gmail.com"));
+    let g = chat::create(&db, w, &ann, chat::NewGroup { name: "Ops".into(), members: vec!["bob@acme.co.ke".into()], broadcast: false }).unwrap();
+    let beat = |typing| team::Beat { here: true, status: "busy".into(), typing };
+    let seen = team::beat(&db, w, &ann, g, beat(false)).unwrap();
+    assert_eq!((seen[0].state.as_str(), seen[1].state.as_str()), ("busy", "offline"));
+    assert_eq!(team::beat(&db, w, &bob, g, beat(true)).unwrap()[1].state, "typing");
+    assert!(team::beat(&db, w, &eve, g, beat(false)).is_err());
+    let item = |parent, link: &str| team::NewItem { parent, name: "Plan".into(), link: link.into() };
+    let folder = team::add(&db, w, &ann, g, item(0, "")).unwrap();
+    assert!(team::add(&db, w, &bob, g, item(folder, "https://example.com/a")).is_ok());
+    assert!(team::add(&db, w, &bob, g, item(folder, "file:///c:/x.exe")).is_err());
+    assert!(team::add(&db, w, &eve, g, item(0, "")).is_err());
+    assert!(team::remove(&db, w, &bob, g, folder).is_err());
+    assert_eq!(team::remove(&db, w, &ann, g, folder).unwrap_err().0, StatusCode::CONFLICT);
+}

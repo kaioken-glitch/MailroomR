@@ -274,6 +274,54 @@ pub async fn post_message(server: String, token: String, group: i64, body: Strin
     read(request("POST", &server, &path, Some(&token)).send_json(ureq::json!({ "body": body }))).map(|_| ())
 }
 
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub mailbox: String,
+    pub state: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Item {
+    pub id: i64,
+    pub parent: i64,
+    pub name: String,
+    pub link: String,
+    pub by: String,
+    pub time: String,
+}
+
+fn rows(body: String) -> Result<Vec<Value>, String> {
+    Ok(json(body)?.as_array().cloned().unwrap_or_default())
+}
+
+pub async fn presence(server: String, token: String, group: i64, here: bool, status: &'static str, typing: bool) -> Result<Vec<Seen>, String> {
+    let path = format!("/groups/{group}/presence");
+    let beat = ureq::json!({ "here": here, "status": status, "typing": typing });
+    let all = rows(read(request("POST", &server, &path, Some(&token)).send_json(beat))?)?;
+    Ok(all.iter().map(|s| Seen { mailbox: text(s, "mailbox"), state: text(s, "state") }).collect())
+}
+
+pub async fn folders(server: String, token: String, group: i64) -> Result<Vec<Item>, String> {
+    let path = format!("/groups/{group}/folders");
+    let all = rows(read(request("GET", &server, &path, Some(&token)).call())?)?;
+    let number = |v: &Value, key: &str| v[key].as_i64().unwrap_or(0);
+    Ok(all
+        .iter()
+        .map(|i| Item { id: number(i, "id"), parent: number(i, "parent"), name: text(i, "name"), link: text(i, "link"), by: text(i, "by"), time: text(i, "time") })
+        .collect())
+}
+
+pub async fn add_item(server: String, token: String, group: i64, parent: i64, name: String, link: String) -> Result<(), String> {
+    let path = format!("/groups/{group}/folders");
+    let body = ureq::json!({ "parent": parent, "name": name, "link": link });
+    read(request("POST", &server, &path, Some(&token)).send_json(body)).map(|_| ())
+}
+
+pub async fn remove_item(server: String, token: String, group: i64, item: i64) -> Result<(), String> {
+    let path = format!("/groups/{group}/folders/{item}");
+    read(request("DELETE", &server, &path, Some(&token)).call()).map(|_| ())
+}
+
 pub async fn send(server: String, token: String, to: String, subject: String, body: String) -> Result<(), String> {
     let message = ureq::json!({ "to": to.trim(), "subject": subject, "body": body });
     read(request("POST", &server, "/send", Some(&token)).send_json(message)).map(|_| ())

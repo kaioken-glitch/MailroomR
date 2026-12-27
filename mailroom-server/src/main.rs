@@ -6,6 +6,7 @@ mod google;
 mod inbound;
 mod mail;
 mod personal;
+mod team;
 #[cfg(test)]
 mod tests;
 
@@ -221,7 +222,9 @@ fn open(path: &str) -> rusqlite::Result<Connection> {
          CREATE TABLE IF NOT EXISTS sent(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, owner TEXT, recipient TEXT, subject TEXT, body TEXT, at INT);
          CREATE TABLE IF NOT EXISTS chat_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, name TEXT, broadcast INT);
          CREATE TABLE IF NOT EXISTS chat_members(group_id INT, mailbox TEXT, admin INT, PRIMARY KEY(group_id, mailbox));
-         CREATE TABLE IF NOT EXISTS chat_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, sender TEXT, body TEXT, sent_at TEXT);",
+         CREATE TABLE IF NOT EXISTS chat_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, sender TEXT, body TEXT, sent_at TEXT);
+         CREATE TABLE IF NOT EXISTS presence(group_id INT, mailbox TEXT, seen INT, typing INT, status TEXT, PRIMARY KEY(group_id, mailbox));
+         CREATE TABLE IF NOT EXISTS folder_items(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, parent INT, name TEXT, link TEXT, added_by TEXT, added_at TEXT);",
     )?;
     // Columns added for inbound mail.
     let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='recipient'", [], |r| r.get(0))?;
@@ -482,6 +485,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/sent", get(personal::sent))
         .route("/groups", get(chat::get_groups).post(chat::post_group))
         .route("/groups/:id/messages", post(chat::post_message))
+        .route("/groups/:id/presence", post(team::post_presence))
+        .route("/groups/:id/folders", get(team::get_items).post(team::post_item))
+        .route("/groups/:id/folders/:item", axum::routing::delete(team::delete_item))
         .route("/webhooks/postmark/inbound", post(inbound::receive))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))

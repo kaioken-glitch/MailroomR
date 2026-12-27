@@ -1,5 +1,5 @@
 ; Build the app first: cargo build --release
-#define Version "0.4.0"
+#define Version "0.5.0"
 #define AppName "Mailroom"
 #define Repo "https://github.com/kaioken-glitch/MailroomR"
 
@@ -32,6 +32,8 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Compression=lzma2/max
 SolidCompression=yes
 CloseApplications=yes
+; Don't carry over an earlier install's choice to skip the desktop shortcut.
+UsePreviousTasks=no
 OutputDir=dist
 OutputBaseFilename=Mailroom-Setup-{#Version}
 

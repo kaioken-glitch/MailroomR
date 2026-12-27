@@ -7,3 +7,5 @@ mailroom-server/.env
 deploy/private.toml
 
 assets/assets/
+
+dist/

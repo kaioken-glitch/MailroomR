@@ -1,12 +1,8 @@
-use crate::theme::colors::{TEAL, bg, ink, line, muted, surface};
+use crate::theme::colors::{TEAL, ink, line, muted, surface};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
-use iced::widget::{button, column, container, image, row, space, text, text_input};
-use iced::{Center, ContentFit, Element, Fill};
-
-/// Built into the program, so the .exe runs on any PC.
-static ART: std::sync::LazyLock<image::Handle> =
-    std::sync::LazyLock::new(|| image::Handle::from_bytes(include_bytes!("../../../assets/art.jpg").as_slice()));
+use iced::widget::{button, column, container, row, rule, space, text, text_input};
+use iced::{Center, Element, Fill};
 
 /// Shape check only. The server decides who may sign in to a workspace.
 fn plausible(email: &str) -> bool {
@@ -27,20 +23,10 @@ fn wide<'a>(label: &'a str, to: Option<Message>) -> Element<'a, Message> {
 
 pub fn view(app: &App) -> Element<'_, Message> {
     let ok = plausible(&app.email);
-    let server = || column![bold("Server"), input("https://yourcompany.example.com", &app.server).on_input(Message::Server)].spacing(8);
-    let email = |label| column![bold(label), input("you@company.com", &app.email).on_input(Message::Email)].spacing(8);
     let heading = |title, sub| column![bold(title).size(20), text(sub).color(muted())].spacing(4);
     let card = |content, width: u32| container(container(content).padding(24).width(width).style(boxed(surface(), 24.0))).center(Fill);
 
     match app.screen {
-        Screen::MagicLink => card(
-            column![heading("Sign in to Mailroom", "Get a sign-in code by email."), email("Work email"), server(), text(&app.note_auth).size(13).color(muted()),
-                wide("Email me a code", ok.then_some(Message::RequestCode)), google(), divider(),
-                container(text("By continuing, you agree to the Terms and Privacy Policy.").size(13).color(muted())).center_x(Fill)]
-            .spacing(16),
-            400,
-        )
-        .into(),
         Screen::Verify => {
             let mut boxes = row![].spacing(8);
             for i in 0..6 {
@@ -62,15 +48,26 @@ pub fn view(app: &App) -> Element<'_, Message> {
             )
             .into()
         }
+        // SignIn and MagicLink share one card.
         _ => {
-            let form = column![logo(100), heading("Sign in to Mailroom", "Pick up where your team left off."), email("Work email"), server(),
-                wide("Email me a code", ok.then_some(Message::RequestCode)),
-                google(),
-                text(&app.note_auth).size(13).color(muted())]
-            .spacing(16)
-            .width(336);
-            let art = image(ART.clone()).width(400).height(622).content_fit(ContentFit::Cover).border_radius(16.0);
-            container(container(row![art, container(form).center_y(622).padding([0, 32])]).padding(8).style(boxed(bg(), 24.0))).center(Fill).into()
+            let email = input("you@company.com", &app.email)
+                .on_input(Message::Email)
+                .on_submit_maybe(ok.then_some(Message::RequestCode));
+            let or = row![rule::horizontal(1), text("or").size(13).color(muted()), rule::horizontal(1)]
+                .spacing(12)
+                .align_y(Center);
+            card(
+                column![logo(100), heading("Sign in to Mailroom", "Pick up where your team left off."),
+                    column![bold("Work email"), email].spacing(8),
+                    wide("Email me a code", ok.then_some(Message::RequestCode)),
+                    or,
+                    google(),
+                    text(&app.note_auth).size(13).color(muted()),
+                    container(text("By continuing, you agree to the Terms and Privacy Policy.").size(13).color(muted())).center_x(Fill)]
+                .spacing(16),
+                400,
+            )
+            .into()
         }
     }
 }

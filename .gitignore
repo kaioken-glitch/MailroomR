@@ -9,3 +9,6 @@ deploy/private.toml
 assets/assets/
 
 dist/
+
+*.bak
+*.damaged

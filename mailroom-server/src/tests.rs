@@ -1,5 +1,13 @@
 use super::*;
 
+/// A fresh schema for each test, on the server named by TEST_DATABASE_URL.
+fn test_db() -> Connection {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let url = std::env::var("TEST_DATABASE_URL").expect("set TEST_DATABASE_URL to a throwaway Postgres database");
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Connection::open(&url, &format!("test_{}_{n}", std::process::id())).unwrap()
+}
+
 const TOML: &str = r#"
 [[workspace]]
 slug = "acme"
@@ -22,7 +30,7 @@ fn check(config: &Config, db: &Connection, slug_host: &str, email: &str) -> Opti
 #[test]
 fn access_rules() {
     let c = Config::parse(TOML).unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let acme = "acme.mail.example:443";
     assert_eq!(check(&c, &db, acme, "amina@acme.co.ke"), Some("Owner"));
     assert_eq!(check(&c, &db, acme, "new@acme.co.ke"), Some("Member"));
@@ -32,11 +40,11 @@ fn access_rules() {
     assert_eq!(check(&c, &db, acme, "x@acme.co.ke.evil.example"), None);
     assert_eq!(check(&c, &db, "beta.mail.example", "new@acme.co.ke"), None);
     // An invite applies to one workspace only, and never makes an outsider an admin.
-    db.execute("INSERT INTO invites VALUES ('acme','priya.shah@harborline.example','Admin')", []).unwrap();
+    db.execute("INSERT INTO invites VALUES ('acme','priya.shah@harborline.example','Admin')", params![]).unwrap();
     assert_eq!(check(&c, &db, acme, "priya.shah@harborline.example"), Some("Member"));
     assert_eq!(check(&c, &db, "beta.mail.example", "priya.shah@harborline.example"), None);
     // A leftover invite does not get a free address past the block.
-    db.execute("INSERT INTO invites VALUES ('acme','a@gmail.com','Member')", []).unwrap();
+    db.execute("INSERT INTO invites VALUES ('acme','a@gmail.com','Member')", params![]).unwrap();
     assert_eq!(check(&c, &db, acme, "a@gmail.com"), None);
 }
 
@@ -52,13 +60,13 @@ fn bad_config_and_input_are_refused() {
 }
 
 /// Ends the one-minute wait, as if time had passed.
-fn wait(db: &Connection) { db.execute("UPDATE codes SET sent=0", []).unwrap(); }
+fn wait(db: &Connection) { db.execute("UPDATE codes SET sent=0", params![]).unwrap(); }
 
 #[test]
 fn daily_limits() {
     let c = Config::parse(TOML).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     for _ in 0..CODES_PER_DAY { issue(&db, w, "a@acme.co.ke").unwrap(); wait(&db); }
     assert_eq!(issue(&db, w, "a@acme.co.ke").unwrap_err(), TOO_MANY);
 
@@ -77,7 +85,7 @@ fn daily_limits() {
     assert_eq!(issue(&db, w, victim).unwrap_err(), TOO_MANY);
     assert_eq!(redeem(&db, w, victim, "000000").unwrap_err(), TOO_MANY);
     // A day later the address works again.
-    db.execute("UPDATE events SET at=at-86401", []).unwrap();
+    db.execute("UPDATE events SET at=at-86401", params![]).unwrap();
     let code = issue(&db, w, victim).unwrap();
     redeem(&db, w, victim, &code).unwrap();
     assert!(redeem(&db, w, victim, &code).is_err(), "a code works once");
@@ -87,7 +95,7 @@ fn daily_limits() {
 fn failed_send_is_refunded_but_still_waits() {
     let c = Config::parse(TOML).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let email = "a@acme.co.ke";
     let code = issue(&db, w, email).unwrap();
     cancel(&db, &w.slug, email).unwrap();
@@ -186,7 +194,7 @@ fn smtp_settings_fail_closed() {
 fn inbound_mail_is_private_and_skips_sign_in_codes() {
     let c = Config::parse(TOML).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let mail = |id: &str, from: &str, to: &str| inbound::Mail {
         message_id: id.into(),
         from_full: inbound::Address { email: from.into(), name: String::new() },
@@ -200,7 +208,7 @@ fn inbound_mail_is_private_and_skips_sign_in_codes() {
     assert!(!save(mail("2", "SignIn@mail.example", "boss@acme.co.ke")));
     assert!(!save(mail("3", "x@other.com", "boss@elsewhere.com")));
     let (count, to, body): (i64, String, String) = db
-        .query_row("SELECT COUNT(*), recipient, body FROM threads", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .find("SELECT COUNT(*) OVER (), recipient, body FROM threads", params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(Option::unwrap)
         .unwrap();
     assert_eq!((count, to.as_str(), body.as_str()), (1, "boss@acme.co.ke", "Hi & bye"));
     let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false, mailbox: email.into(), personal: false };
@@ -223,7 +231,7 @@ fn only_postmarks_own_verdict_counts() {
 fn personal_mode_gives_private_addresses_and_delivers_locally() {
     let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
         Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }
@@ -238,7 +246,7 @@ fn personal_mode_gives_private_addresses_and_delivers_locally() {
     assert!(!personal::prepare(&db, w, &ann, message("ann2@acme.co.ke")).unwrap().1);
     assert!(personal::prepare(&db, w, &ann, message("x@elsewhere.com")).unwrap().1);
     assert!(personal::prepare(&db, w, &ann, message("nobody@acme.co.ke")).is_err());
-    let to: String = db.query_row("SELECT recipient FROM threads", [], |r| r.get(0)).unwrap();
+    let to: String = db.find("SELECT recipient FROM threads", params![], |r| r.get(0)).unwrap().unwrap();
     assert!(visible(w, &other, &to) && !visible(w, &ann, &to));
 }
 
@@ -246,7 +254,7 @@ fn personal_mode_gives_private_addresses_and_delivers_locally() {
 fn chats_are_members_only_and_broadcasts_admin_only() {
     let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
         Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }
@@ -269,7 +277,7 @@ fn chats_are_members_only_and_broadcasts_admin_only() {
 fn presence_and_folders_are_members_only() {
     let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();
-    let db = open(":memory:").unwrap();
+    let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
         Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true }

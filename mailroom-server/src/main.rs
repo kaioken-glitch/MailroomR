@@ -2,6 +2,7 @@
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod chat;
 mod config;
+mod db;
 mod google;
 mod inbound;
 mod mail;
@@ -18,7 +19,7 @@ use axum::{
 };
 use config::{domain_of, free_mail, normalize, Config, Workspace};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::db::Connection;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex};
@@ -73,17 +74,13 @@ const TOO_MANY: Fail = (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try a
 
 /// Events of one kind in the last 24 hours, for one address or (email = None) a whole workspace.
 fn recent(db: &Connection, slug: &str, email: Option<&str>, kind: &str) -> Reply<i64> {
-    db.query_row(
-        "SELECT COUNT(*) FROM events WHERE workspace=?1 AND (?2 IS NULL OR email=?2) AND kind=?3 AND at>?4",
-        params![slug, email, kind, now() - 86_400],
-        |r| r.get(0),
-    )
+    db.find("SELECT COUNT(*) FROM events WHERE workspace=$1 AND ($2::text IS NULL OR email=$2) AND kind=$3 AND at>$4", params![slug, email, kind, now() - 86_400], |r| r.get(0),).map(Option::unwrap)
     .map_err(broken)
 }
 
 fn record(db: &Connection, slug: &str, email: &str, kind: &str) -> Reply<()> {
-    db.execute("DELETE FROM events WHERE at<=?1", [now() - 86_400]).map_err(broken)?;
-    db.execute("INSERT INTO events VALUES (?1,?2,?3,?4)", params![slug, email, kind, now()]).map_err(broken)?;
+    db.execute("DELETE FROM events WHERE at<=$1", params![now() - 86_400]).map_err(broken)?;
+    db.execute("INSERT INTO events VALUES ($1,$2,$3,$4)", params![slug, email, kind, now()]).map_err(broken)?;
     Ok(())
 }
 
@@ -91,8 +88,7 @@ fn record(db: &Connection, slug: &str, email: &str, kind: &str) -> Reply<()> {
 fn issue(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     role(db, w, email)?.ok_or(NOT_INVITED)?;
     let last: Option<i64> = db
-        .query_row("SELECT sent FROM codes WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email], |r| r.get(0))
-        .optional()
+        .find("SELECT sent FROM codes WHERE workspace=$1 AND email=$2", params![w.slug.as_str(), email], |r| r.get(0))
         .map_err(broken)?;
     if last.is_some_and(|t| now() - t < 60) {
         return Err((StatusCode::TOO_MANY_REQUESTS, "Wait a minute before asking again"));
@@ -105,7 +101,7 @@ fn issue(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     }
     let code = format!("{:06}", OsRng.gen_range(0..1_000_000));
     db.execute(
-        "REPLACE INTO codes VALUES (?1,?2,?3,?4,0,?5)",
+        "INSERT INTO codes VALUES ($1,$2,$3,$4,0,$5) ON CONFLICT(workspace,email) DO UPDATE SET hash=excluded.hash, expires=excluded.expires, tries=0, sent=excluded.sent",
         params![w.slug, email, hash(&code), now() + 600, now()],
     )
     .map_err(broken)?;
@@ -116,12 +112,9 @@ fn issue(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
 /// Undoes `issue` when the email could not be sent: the code dies and the daily
 /// allowance is given back. The row stays so the one-minute wait still applies.
 fn cancel(db: &Connection, slug: &str, email: &str) -> Reply<()> {
-    db.execute("UPDATE codes SET hash='', expires=0 WHERE workspace=?1 AND email=?2", [slug, email])
+    db.execute("UPDATE codes SET hash='', expires=0 WHERE workspace=$1 AND email=$2", params![slug, email])
         .map_err(broken)?;
-    db.execute(
-        "DELETE FROM events WHERE rowid=(SELECT MAX(rowid) FROM events WHERE workspace=?1 AND email=?2 AND kind='code')",
-        [slug, email],
-    )
+    db.execute("DELETE FROM events WHERE ctid=(SELECT ctid FROM events WHERE workspace=$1 AND email=$2 AND kind='code' ORDER BY at DESC, ctid DESC LIMIT 1)", params![slug, email])
     .map_err(broken)?;
     Ok(())
 }
@@ -132,11 +125,11 @@ fn redeem(db: &Connection, w: &Workspace, email: &str, code: &str) -> Reply<()> 
         return Err(TOO_MANY);
     }
     let live = db
-        .execute("UPDATE codes SET tries=tries+1 WHERE workspace=?1 AND email=?2 AND hash<>''", [w.slug.as_str(), email])
+        .execute("UPDATE codes SET tries=tries+1 WHERE workspace=$1 AND email=$2 AND hash<>''", params![w.slug.as_str(), email])
         .map_err(broken)?;
     let ok = db
         .execute(
-            "DELETE FROM codes WHERE workspace=?1 AND email=?2 AND hash=?3 AND expires>?4 AND tries<=5",
+            "DELETE FROM codes WHERE workspace=$1 AND email=$2 AND hash=$3 AND expires>$4 AND tries<=5",
             params![w.slug, email, hash(code), now()],
         )
         .map_err(broken)?;
@@ -155,7 +148,8 @@ fn now() -> i64 {
 fn hash(s: &str) -> String {
     Sha256::digest(s.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
-fn broken(_: rusqlite::Error) -> Fail {
+fn broken(e: postgres::Error) -> Fail {
+    eprintln!("database error: {e:?}");
     (StatusCode::INTERNAL_SERVER_ERROR, "Server error")
 }
 
@@ -178,7 +172,7 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
             return Ok(None);
         }
         let known = w.open_signup || w.external.iter().any(|e| e == email)
-            || db.query_row("SELECT COUNT(*) FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get::<_, i64>(0))
+            || db.one("SELECT COUNT(*) FROM invites WHERE workspace=$1 AND email=$2", params![&w.slug, email])
                 .map_err(broken)? > 0;
         return Ok(known.then_some("Member"));
     }
@@ -186,8 +180,7 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
         return Ok(None);
     }
     let invited: Option<String> = db
-        .query_row("SELECT role FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get(0))
-        .optional()
+        .find("SELECT role FROM invites WHERE workspace=$1 AND email=$2", params![&w.slug, email], |r| r.get(0))
         .map_err(broken)?;
     Ok(match invited.as_deref() {
         Some("Admin") if company => Some("Admin"),
@@ -197,45 +190,8 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
     })
 }
 
-fn open(path: &str) -> rusqlite::Result<Connection> {
-    let db = Connection::open(path)?;
-    if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
-        db.execute_batch("DROP TABLE IF EXISTS codes; DROP TABLE IF EXISTS sessions; PRAGMA user_version=1;")?;
-    }
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS codes(workspace TEXT, email TEXT, hash TEXT, expires INT, tries INT, sent INT, PRIMARY KEY(workspace,email));
-         CREATE TABLE IF NOT EXISTS sessions(hash TEXT PRIMARY KEY, workspace TEXT, email TEXT, expires INT);
-         CREATE TABLE IF NOT EXISTS events(workspace TEXT, email TEXT, kind TEXT, at INT);
-         CREATE TABLE IF NOT EXISTS invites(workspace TEXT, email TEXT, role TEXT, PRIMARY KEY(workspace,email));
-         CREATE TABLE IF NOT EXISTS threads(
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             workspace TEXT NOT NULL,
-             sender TEXT NOT NULL,
-             company TEXT NOT NULL,
-             subject TEXT NOT NULL,
-             body TEXT NOT NULL,
-             sent_at TEXT NOT NULL,
-             unread INTEGER NOT NULL DEFAULT 1,
-             verified INTEGER NOT NULL DEFAULT 0
-         );
-         CREATE TABLE IF NOT EXISTS mailboxes(workspace TEXT, email TEXT, handle TEXT, PRIMARY KEY(workspace,email), UNIQUE(workspace,handle));
-         CREATE TABLE IF NOT EXISTS sent(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, owner TEXT, recipient TEXT, subject TEXT, body TEXT, at INT);
-         CREATE TABLE IF NOT EXISTS chat_groups(id INTEGER PRIMARY KEY AUTOINCREMENT, workspace TEXT, name TEXT, broadcast INT);
-         CREATE TABLE IF NOT EXISTS chat_members(group_id INT, mailbox TEXT, admin INT, PRIMARY KEY(group_id, mailbox));
-         CREATE TABLE IF NOT EXISTS chat_posts(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, sender TEXT, body TEXT, sent_at TEXT);
-         CREATE TABLE IF NOT EXISTS presence(group_id INT, mailbox TEXT, seen INT, typing INT, status TEXT, PRIMARY KEY(group_id, mailbox));
-         CREATE TABLE IF NOT EXISTS folder_items(id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INT, parent INT, name TEXT, link TEXT, added_by TEXT, added_at TEXT);",
-    )?;
-    // Columns added for inbound mail.
-    let has: i64 = db.query_row("SELECT COUNT(*) FROM pragma_table_info('threads') WHERE name='recipient'", [], |r| r.get(0))?;
-    if has == 0 {
-        db.execute_batch(
-            "ALTER TABLE threads ADD COLUMN recipient TEXT NOT NULL DEFAULT '';
-             ALTER TABLE threads ADD COLUMN message_id TEXT;",
-        )?;
-    }
-    db.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS threads_message ON threads(workspace, message_id);")?;
-    Ok(db)
+fn open(url: &str) -> Result<Connection, Box<dyn std::error::Error>> {
+    Connection::open(url, "mailroom")
 }
 
 /// Personal mail is private. Shared addresses are open to everyone on the company domain.
@@ -286,7 +242,7 @@ fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     }
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
     db.execute(
-        "INSERT INTO sessions VALUES (?1,?2,?3,?4)",
+        "INSERT INTO sessions VALUES ($1,$2,$3,$4)",
         params![hash(&token), w.slug, email, now() + 86_400],
     )
     .map_err(broken)?;
@@ -333,12 +289,7 @@ fn bearer(h: &HeaderMap) -> String {
 fn session(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
     let out = (StatusCode::UNAUTHORIZED, "Signed out");
     let email: String = db
-        .query_row(
-            "SELECT email FROM sessions WHERE hash=?1 AND workspace=?2 AND expires>?3",
-            params![bearer(h), w.slug, now()],
-            |r| r.get(0),
-        )
-        .optional()
+        .find("SELECT email FROM sessions WHERE hash=$1 AND workspace=$2 AND expires>$3", params![bearer(h), w.slug, now()], |r| r.get(0),)
         .map_err(broken)?
         .ok_or(out)?;
     let role = role(db, w, &email)?.ok_or(out)?;
@@ -353,7 +304,7 @@ async fn me(State(app): Shared, h: HeaderMap) -> Reply<Json<Me>> {
 }
 
 async fn logout(State(app): Shared, h: HeaderMap) -> Reply<String> {
-    app.db.lock().unwrap().execute("DELETE FROM sessions WHERE hash=?1", [bearer(&h)]).map_err(broken)?;
+    app.db.lock().unwrap().execute("DELETE FROM sessions WHERE hash=$1", params![bearer(&h)]).map_err(broken)?;
     Ok("bye".into())
 }
 
@@ -361,28 +312,20 @@ async fn threads(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSumma
     let w = workspace(&app.config, &h)?;
     let db = app.db.lock().unwrap();
     let me = session(&db, w, &h)?;
-    let mut stmt = db
-        .prepare(
+    let rows = db
+        .query(
             "SELECT id, sender, company, subject, body, sent_at, unread, verified, recipient
-             FROM threads WHERE workspace=?1 ORDER BY id DESC",
+             FROM threads WHERE workspace=$1 ORDER BY id DESC",
+            params![w.slug],
+            |r| {
+                let thread = ThreadSummary {
+                    id: r.get(0)?, from: r.get(1)?, company: r.get(2)?, subject: r.get(3)?,
+                    body: r.get(4)?, time: r.get(5)?, unread: r.get(6)?, verified: r.get(7)?,
+                };
+                Ok((r.get::<String>(8)?, thread))
+            },
         )
         .map_err(broken)?;
-    let rows = stmt
-        .query_map([&w.slug], |r| {
-            let thread = ThreadSummary {
-                id: r.get(0)?,
-                from: r.get(1)?,
-                company: r.get(2)?,
-                subject: r.get(3)?,
-                body: r.get(4)?,
-                time: r.get(5)?,
-                unread: r.get::<_, i64>(6)? != 0,
-                verified: r.get::<_, i64>(7)? != 0,
-            };
-            Ok((r.get::<_, String>(8)?, thread))
-        })
-        .map_err(broken)?;
-    let rows: Vec<_> = rows.collect::<rusqlite::Result<_>>().map_err(broken)?;
     Ok(Json(rows.into_iter().filter(|(to, _)| visible(w, &me, to)).map(|(_, t)| t).collect()))
 }
 
@@ -395,20 +338,18 @@ fn manager(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
 }
 
 fn list(db: &Connection, w: &Workspace) -> Reply<Json<Vec<Invite>>> {
-    let mut q = db.prepare("SELECT email, role FROM invites WHERE workspace=?1 ORDER BY email").map_err(broken)?;
-    let rows = q
-        .query_map([&w.slug], |r| {
+    let rows = db
+        .query("SELECT email, role FROM invites WHERE workspace=$1 ORDER BY email", params![w.slug], |r| {
             let email: String = r.get(0)?;
             let external = domain_of(&email) != w.domain;
             Ok(Invite { email, role: r.get(1)?, external })
         })
         .map_err(broken)?;
-    Ok(Json(rows.collect::<rusqlite::Result<_>>().map_err(broken)?))
+    Ok(Json(rows))
 }
 
 fn invited_role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<String>> {
-    db.query_row("SELECT role FROM invites WHERE workspace=?1 AND email=?2", [&w.slug, email], |r| r.get(0))
-        .optional()
+    db.find("SELECT role FROM invites WHERE workspace=$1 AND email=$2", params![&w.slug, email], |r| r.get(0))
         .map_err(broken)
 }
 
@@ -436,7 +377,7 @@ async fn invite(State(app): Shared, h: HeaderMap, Json(new): Json<NewInvite>) ->
     if me.role != "Owner" && (new.role == "Admin" || invited_role(&db, w, &email)?.as_deref() == Some("Admin")) {
         return Err((StatusCode::FORBIDDEN, "Only an owner can manage admins"));
     }
-    db.execute("REPLACE INTO invites VALUES (?1,?2,?3)", [&w.slug, &email, &new.role]).map_err(broken)?;
+    db.execute("INSERT INTO invites VALUES ($1,$2,$3) ON CONFLICT(workspace,email) DO UPDATE SET role=excluded.role", params![&w.slug, &email, &new.role]).map_err(broken)?;
     list(&db, w)
 }
 
@@ -449,11 +390,11 @@ async fn revoke(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply
         return Err((StatusCode::FORBIDDEN, "Only an owner can manage admins"));
     }
     for sql in [
-        "DELETE FROM invites WHERE workspace=?1 AND email=?2",
-        "DELETE FROM codes WHERE workspace=?1 AND email=?2",
-        "DELETE FROM sessions WHERE workspace=?1 AND email=?2",
+        "DELETE FROM invites WHERE workspace=$1 AND email=$2",
+        "DELETE FROM codes WHERE workspace=$1 AND email=$2",
+        "DELETE FROM sessions WHERE workspace=$1 AND email=$2",
     ] {
-        db.execute(sql, [&w.slug, &email]).map_err(broken)?;
+        db.execute(sql, params![&w.slug, &email]).map_err(broken)?;
     }
     list(&db, w)
 }
@@ -477,7 +418,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Google sign-in: {}", if google.is_some() { "on" } else { "off" });
     let inbound = inbound::credentials()?;
     println!("Inbound mail: {}", if inbound.is_some() { "on" } else { "off" });
-    let db = Mutex::new(open(&config.database)?);
+    let url = std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL to the Postgres connection string")?;
+    let db = Mutex::new(open(&url)?);
     let app = Router::new()
         .route("/health", get(health))
         .route("/threads", get(threads))

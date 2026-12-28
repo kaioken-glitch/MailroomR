@@ -3,7 +3,7 @@ use super::{
     broken, config::{domain_of, normalize, Workspace}, now, recent, record, session, workspace, Fail, Me, Reply, Shared, ThreadSummary,
 };
 use axum::{extract::State, http::{HeaderMap, StatusCode}, Json};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::{db::Connection, params};
 use serde::Deserialize;
 
 const SENDS_PER_DAY: i64 = 30;
@@ -19,8 +19,7 @@ fn local(address: &str) -> &str {
 /// The account's address on the workspace domain, created the first time it is needed.
 pub fn mailbox(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     let found: Option<String> = db
-        .query_row("SELECT handle FROM mailboxes WHERE workspace=?1 AND email=?2", [w.slug.as_str(), email], |r| r.get(0))
-        .optional()
+        .find("SELECT handle FROM mailboxes WHERE workspace=$1 AND email=$2", params![w.slug.as_str(), email], |r| r.get(0))
         .map_err(broken)?;
     if let Some(handle) = found {
         return Ok(format!("{handle}@{}", w.domain));
@@ -39,7 +38,7 @@ pub fn mailbox(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
             continue;
         }
         let added = db
-            .execute("INSERT OR IGNORE INTO mailboxes VALUES (?1,?2,?3)", [w.slug.as_str(), email, &handle])
+            .execute("INSERT INTO mailboxes VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", params![w.slug.as_str(), email, &handle])
             .map_err(broken)?;
         if added == 1 {
             return Ok(format!("{handle}@{}", w.domain));
@@ -49,15 +48,11 @@ pub fn mailbox(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
 }
 
 /// Whether someone here reads mail sent to this address.
-pub fn exists(db: &Connection, w: &Workspace, address: &str) -> rusqlite::Result<bool> {
+pub fn exists(db: &Connection, w: &Workspace, address: &str) -> crate::db::Result<bool> {
     if w.owners.iter().chain(&w.shared).any(|a| a == address) {
         return Ok(true);
     }
-    db.query_row(
-        "SELECT COUNT(*) FROM mailboxes WHERE workspace=?1 AND handle=?2",
-        [w.slug.as_str(), local(address)],
-        |r| r.get::<_, i64>(0),
-    )
+    db.find("SELECT COUNT(*) FROM mailboxes WHERE workspace=$1 AND handle=$2", params![w.slug.as_str(), local(address)], |r| r.get::<i64>(0)).map(Option::unwrap)
     .map(|n| n > 0)
 }
 
@@ -91,7 +86,7 @@ pub fn prepare(db: &Connection, w: &Workspace, me: &Me, mut m: Outgoing) -> Repl
     if here {
         db.execute(
             "INSERT INTO threads(workspace, sender, company, subject, body, sent_at, verified, recipient)
-             VALUES (?1,?2,?3,?4,?5,strftime('%Y-%m-%d %H:%M UTC','now'),1,?6)",
+             VALUES ($1,$2,$3,$4,$5,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'),1,$6)",
             params![w.slug, me.mailbox, me.mailbox, m.subject, m.body, m.to],
         )
         .map_err(broken)?;
@@ -101,7 +96,7 @@ pub fn prepare(db: &Connection, w: &Workspace, me: &Me, mut m: Outgoing) -> Repl
 
 fn keep(db: &Connection, w: &Workspace, me: &Me, m: &Outgoing) -> Reply<()> {
     db.execute(
-        "INSERT INTO sent(workspace, owner, recipient, subject, body, at) VALUES (?1,?2,?3,?4,?5,?6)",
+        "INSERT INTO sent(workspace, owner, recipient, subject, body, at) VALUES ($1,$2,$3,$4,$5,$6)",
         params![w.slug, me.mailbox, m.to, m.subject, m.body, now()],
     )
     .map_err(broken)?;
@@ -136,15 +131,16 @@ pub async fn sent(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSumm
     let w = workspace(&app.config, &h)?;
     let db = app.db.lock().unwrap();
     let me = session(&db, w, &h)?;
-    let mut q = db
-        .prepare("SELECT id, recipient, subject, body, strftime('%Y-%m-%d %H:%M UTC', at, 'unixepoch')
-                  FROM sent WHERE workspace=?1 AND owner=?2 ORDER BY id DESC LIMIT 200")
+    let rows = db
+        .query(
+            "SELECT id, recipient, subject, body, to_char(to_timestamp(at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')
+             FROM sent WHERE workspace=$1 AND owner=$2 ORDER BY id DESC LIMIT 200",
+            params![w.slug, me.mailbox],
+            |r| {
+                let to: String = r.get(1)?;
+                Ok(ThreadSummary { id: r.get(0)?, from: to.clone(), company: to, subject: r.get(2)?, body: r.get(3)?, time: r.get(4)?, unread: false, verified: true })
+            },
+        )
         .map_err(broken)?;
-    let rows = q
-        .query_map([&w.slug, &me.mailbox], |r| {
-            let to: String = r.get(1)?;
-            Ok(ThreadSummary { id: r.get(0)?, from: to.clone(), company: to, subject: r.get(2)?, body: r.get(3)?, time: r.get(4)?, unread: false, verified: true })
-        })
-        .map_err(broken)?;
-    Ok(Json(rows.collect::<rusqlite::Result<_>>().map_err(broken)?))
+    Ok(Json(rows))
 }

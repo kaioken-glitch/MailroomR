@@ -3,7 +3,7 @@ use super::{
     broken, config::{domain_of, normalize, Workspace}, personal, recent, record, session, workspace, Me, Reply, Shared,
 };
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::{db::Connection, params};
 use serde::{Deserialize, Serialize};
 
 const MAX_MEMBERS: usize = 50;
@@ -51,14 +51,13 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, new: NewGroup) -> Reply<i
     if name.is_empty() && (members.len() > 2 || new.broadcast) {
         return Err((StatusCode::BAD_REQUEST, "Give the group a name"));
     }
-    db.execute(
-        "INSERT INTO chat_groups(workspace, name, broadcast) VALUES (?1,?2,?3)",
+    let id = db.one(
+        "INSERT INTO chat_groups(workspace, name, broadcast) VALUES ($1,$2,$3) RETURNING id",
         params![w.slug, name, new.broadcast],
     )
     .map_err(broken)?;
-    let id = db.last_insert_rowid();
     for member in &members {
-        db.execute("INSERT INTO chat_members VALUES (?1,?2,?3)", params![id, member, *member == me.mailbox])
+        db.execute("INSERT INTO chat_members VALUES ($1,$2,$3)", params![id, member, *member == me.mailbox])
             .map_err(broken)?;
     }
     Ok(id)
@@ -67,33 +66,24 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, new: NewGroup) -> Reply<i
 /// Every group the person belongs to, newest activity first.
 pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Group>> {
     insider(w, me)?;
-    let mut q = db
-        .prepare(
+    let mut groups = db
+        .query(
             "SELECT g.id, g.name, g.broadcast, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
-             WHERE g.workspace=?1 AND m.mailbox=?2
-             ORDER BY (SELECT IFNULL(MAX(id),0) FROM chat_posts WHERE group_id=g.id) DESC, g.id DESC",
-        )
-        .map_err(broken)?;
-    let mut groups = q
-        .query_map([&w.slug, &me.mailbox], |r| {
-            Ok(Group { id: r.get(0)?, name: r.get(1)?, broadcast: r.get(2)?, admin: r.get(3)?, members: Vec::new(), posts: Vec::new() })
-        })
-        .map_err(broken)?
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(broken)?;
-    let mut members = db.prepare("SELECT mailbox FROM chat_members WHERE group_id=?1 ORDER BY mailbox").map_err(broken)?;
-    let mut posts = db
-        .prepare(
-            "SELECT id, sender, body, sent_at FROM
-             (SELECT * FROM chat_posts WHERE group_id=?1 ORDER BY id DESC LIMIT ?2) ORDER BY id",
+             WHERE g.workspace=$1 AND m.mailbox=$2
+             ORDER BY (SELECT COALESCE(MAX(id),0) FROM chat_posts WHERE group_id=g.id) DESC, g.id DESC",
+            params![w.slug, me.mailbox],
+            |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, broadcast: r.get(2)?, admin: r.get(3)?, members: Vec::new(), posts: Vec::new() }),
         )
         .map_err(broken)?;
     for g in &mut groups {
-        g.members = members.query_map([g.id], |r| r.get(0)).map_err(broken)?.collect::<rusqlite::Result<_>>().map_err(broken)?;
-        g.posts = posts
-            .query_map([g.id, POSTS_SHOWN], |r| Ok(Post { id: r.get(0)?, sender: r.get(1)?, body: r.get(2)?, time: r.get(3)? }))
-            .map_err(broken)?
-            .collect::<rusqlite::Result<_>>()
+        g.members = db.query("SELECT mailbox FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![g.id], |r| r.get(0)).map_err(broken)?;
+        g.posts = db
+            .query(
+                "SELECT id, sender, body, sent_at FROM
+                 (SELECT * FROM chat_posts WHERE group_id=$1 ORDER BY id DESC LIMIT $2) AS latest ORDER BY id",
+                params![g.id, POSTS_SHOWN],
+                |r| Ok(Post { id: r.get(0)?, sender: r.get(1)?, body: r.get(2)?, time: r.get(3)? }),
+            )
             .map_err(broken)?;
     }
     Ok(groups)
@@ -102,13 +92,8 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Group>> {
 pub fn post(db: &Connection, w: &Workspace, me: &Me, group: i64, body: &str) -> Reply<()> {
     insider(w, me)?;
     let found: Option<(bool, bool)> = db
-        .query_row(
-            "SELECT g.broadcast, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
-             WHERE g.id=?1 AND g.workspace=?2 AND m.mailbox=?3",
-            params![group, w.slug, me.mailbox],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
+        .find("SELECT g.broadcast, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
+             WHERE g.id=$1 AND g.workspace=$2 AND m.mailbox=$3", params![group, w.slug, me.mailbox], |r| Ok((r.get(0)?, r.get(1)?)),)
         .map_err(broken)?;
     // Not a member looks the same as no such group.
     let (broadcast, admin) = found.ok_or((StatusCode::NOT_FOUND, "No such chat"))?;
@@ -124,7 +109,7 @@ pub fn post(db: &Connection, w: &Workspace, me: &Me, group: i64, body: &str) -> 
     }
     record(db, &w.slug, &me.email, "chat")?;
     db.execute(
-        "INSERT INTO chat_posts(group_id, sender, body, sent_at) VALUES (?1,?2,?3,strftime('%Y-%m-%d %H:%M UTC','now'))",
+        "INSERT INTO chat_posts(group_id, sender, body, sent_at) VALUES ($1,$2,$3,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'))",
         params![group, me.mailbox, body],
     )
     .map_err(broken)?;

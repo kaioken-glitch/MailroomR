@@ -1,7 +1,7 @@
 //! Live presence and project folders for a group. Everything here is for members only.
 use super::{broken, config::Workspace, now, session, workspace, Me, Reply, Shared};
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
-use rusqlite::{params, Connection, OptionalExtension};
+use crate::{db::Connection, params};
 use serde::{Deserialize, Serialize};
 
 /// Someone not heard from for this long is offline. The app checks in every 4 seconds.
@@ -11,13 +11,8 @@ const MAX_DEPTH: usize = 6;
 
 /// Returns (broadcast, admin). Not being a member looks the same as no such group.
 pub fn member(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<(bool, bool)> {
-    db.query_row(
-        "SELECT g.broadcast, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
-         WHERE g.id=?1 AND g.workspace=?2 AND m.mailbox=?3",
-        params![group, w.slug, me.mailbox],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )
-    .optional()
+    db.find("SELECT g.broadcast, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
+         WHERE g.id=$1 AND g.workspace=$2 AND m.mailbox=$3", params![group, w.slug, me.mailbox], |r| Ok((r.get(0)?, r.get(1)?)),)
     .map_err(broken)?
     .ok_or((StatusCode::NOT_FOUND, "No such chat"))
 }
@@ -32,22 +27,19 @@ pub fn beat(db: &Connection, w: &Workspace, me: &Me, group: i64, b: Beat) -> Rep
     if b.here {
         let status = if ["busy", "away"].contains(&b.status.as_str()) { b.status.as_str() } else { "online" };
         let typing = if b.typing { now() + 6 } else { 0 };
-        db.execute("INSERT OR REPLACE INTO presence VALUES (?1,?2,?3,?4,?5)", params![group, me.mailbox, now(), typing, status])
+        db.execute("INSERT INTO presence VALUES ($1,$2,$3,$4,$5) ON CONFLICT(group_id,mailbox) DO UPDATE SET seen=excluded.seen, typing=excluded.typing, status=excluded.status", params![group, me.mailbox, now(), typing, status])
             .map_err(broken)?;
     } else {
-        db.execute("DELETE FROM presence WHERE group_id=?1 AND mailbox=?2", params![group, me.mailbox]).map_err(broken)?;
+        db.execute("DELETE FROM presence WHERE group_id=$1 AND mailbox=$2", params![group, me.mailbox]).map_err(broken)?;
     }
-    let mut q = db
-        .prepare(
-            "SELECT m.mailbox, CASE WHEN p.seen IS NULL OR p.seen < ?2 THEN 'offline' WHEN p.typing > ?3 THEN 'typing' ELSE p.status END
-             FROM chat_members m LEFT JOIN presence p ON p.group_id=m.group_id AND p.mailbox=m.mailbox
-             WHERE m.group_id=?1 ORDER BY m.mailbox",
-        )
-        .map_err(broken)?;
-    let rows = q
-        .query_map(params![group, now() - PRESENT, now()], |r| Ok(Seen { mailbox: r.get(0)?, state: r.get(1)? }))
-        .map_err(broken)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(broken)
+    db.query(
+        "SELECT m.mailbox, CASE WHEN p.seen IS NULL OR p.seen < $2 THEN 'offline' WHEN p.typing > $3 THEN 'typing' ELSE p.status END
+         FROM chat_members m LEFT JOIN presence p ON p.group_id=m.group_id AND p.mailbox=m.mailbox
+         WHERE m.group_id=$1 ORDER BY m.mailbox",
+        params![group, now() - PRESENT, now()],
+        |r| Ok(Seen { mailbox: r.get(0)?, state: r.get(1)? }),
+    )
+    .map_err(broken)
 }
 
 #[derive(Serialize)]
@@ -58,13 +50,12 @@ pub struct NewItem { pub parent: i64, pub name: String, pub link: String }
 
 pub fn items(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<Vec<Item>> {
     member(db, w, me, group)?;
-    let mut q = db
-        .prepare("SELECT id, parent, name, link, added_by, added_at FROM folder_items WHERE group_id=?1 ORDER BY id")
-        .map_err(broken)?;
-    let rows = q
-        .query_map([group], |r| Ok(Item { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, link: r.get(3)?, by: r.get(4)?, time: r.get(5)? }))
-        .map_err(broken)?;
-    rows.collect::<rusqlite::Result<_>>().map_err(broken)
+    db.query(
+        "SELECT id, parent, name, link, added_by, added_at FROM folder_items WHERE group_id=$1 ORDER BY id",
+        params![group],
+        |r| Ok(Item { id: r.get(0)?, parent: r.get(1)?, name: r.get(2)?, link: r.get(3)?, by: r.get(4)?, time: r.get(5)? }),
+    )
+    .map_err(broken)
 }
 
 pub fn add(db: &Connection, w: &Workspace, me: &Me, group: i64, new: NewItem) -> Reply<i64> {
@@ -93,13 +84,12 @@ pub fn add(db: &Connection, w: &Workspace, me: &Me, group: i64, new: NewItem) ->
     if depth >= MAX_DEPTH {
         return Err((StatusCode::BAD_REQUEST, "Folders can't nest any deeper"));
     }
-    db.execute(
+    db.one(
         "INSERT INTO folder_items(group_id, parent, name, link, added_by, added_at)
-         VALUES (?1,?2,?3,?4,?5,strftime('%Y-%m-%d %H:%M','now'))",
+         VALUES ($1,$2,$3,$4,$5,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI')) RETURNING id",
         params![group, new.parent, name, link, me.mailbox],
     )
-    .map_err(broken)?;
-    Ok(db.last_insert_rowid())
+    .map_err(broken)
 }
 
 /// Whoever added it, or the group admin, may remove it. Folders must be empty first.
@@ -113,7 +103,7 @@ pub fn remove(db: &Connection, w: &Workspace, me: &Me, group: i64, id: i64) -> R
     if all.iter().any(|i| i.parent == id) {
         return Err((StatusCode::CONFLICT, "Empty the folder first"));
     }
-    db.execute("DELETE FROM folder_items WHERE id=?1 AND group_id=?2", [id, group]).map_err(broken)?;
+    db.execute("DELETE FROM folder_items WHERE id=$1 AND group_id=$2", params![id, group]).map_err(broken)?;
     Ok(())
 }
 

@@ -2,7 +2,7 @@
 use super::{config::{domain_of, normalize, Workspace}, hash, App, Shared};
 use axum::{body::to_bytes, extract::{Request, State}, http::StatusCode};
 use base64::{engine::general_purpose::STANDARD, Engine};
-use rusqlite::{params, Connection};
+use crate::{db::Connection, params};
 use serde::Deserialize;
 
 /// Postmark sends attachments inside the JSON, so messages can be large.
@@ -83,7 +83,7 @@ fn store_for(app: &App, mail: &Mail) -> (StatusCode, &'static str) {
 }
 
 /// Returns false when the mail is not for this workspace or must not be kept.
-pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mail) -> rusqlite::Result<bool> {
+pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mail) -> crate::db::Result<bool> {
     let delivered_to = match mail.original_recipient.is_empty() {
         false => Some(mail.original_recipient.as_str()),
         true => mail.to_full.iter().map(|a| a.email.as_str()).find(|e| domain_of(e).eq_ignore_ascii_case(&w.domain)),
@@ -110,8 +110,8 @@ pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mai
     let body = if mail.text_body.trim().is_empty() { html_to_text(&mail.html_body) } else { mail.text_body.clone() };
     let body: String = body.trim().chars().take(MAX_BODY).collect();
     db.execute(
-        "INSERT OR IGNORE INTO threads(workspace, sender, company, subject, body, sent_at, verified, recipient, message_id)
-         VALUES (?1,?2,?3,?4,?5,strftime('%Y-%m-%d %H:%M UTC','now'),?6,?7,?8)",
+        "INSERT INTO threads(workspace, sender, company, subject, body, sent_at, verified, recipient, message_id)
+         VALUES ($1,$2,$3,$4,$5,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'),$6,$7,$8) ON CONFLICT DO NOTHING",
         params![w.slug, name, sender, subject, body, verified(&mail.headers, &sender), recipient, mail.message_id],
     )?;
     Ok(true)

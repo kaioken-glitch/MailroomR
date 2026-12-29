@@ -41,6 +41,12 @@ pub struct Account {
 }
 
 impl Account {
+    /// The line shown in the account switcher.
+    pub fn label(&self) -> String {
+        let place = if self.personal || self.workspace.is_empty() { "Personal" } else { &self.workspace };
+        format!("{place} \u{b7} {}", self.mailbox)
+    }
+
     pub fn unread(&self) -> usize {
         self.mail.iter().filter(|m| m.unread && !self.resolved.contains(&m.id)).count()
     }
@@ -160,6 +166,38 @@ impl App {
         }
     }
 
+    /// Parks a signed-in account for each company that came with the personal sign-in `key`.
+    pub fn add_companies(&mut self, key: &str, list: Vec<api::Opened>) {
+        let personal = if self.token.as_deref() == Some(key) {
+            Some(&self.server)
+        } else {
+            self.accounts.iter().find(|a| a.token.as_deref() == Some(key)).map(|a| &a.server)
+        };
+        // Signed out before the list arrived.
+        let Some(base) = personal.map(|s| api::base(s).to_string()) else { return };
+        for company in list {
+            let server = api::at(&base, &company.me.workspace);
+            if (self.token.is_some() && self.server == server && self.mailbox == company.me.mailbox)
+                || self.accounts.iter().any(|a| a.server == server && a.mailbox == company.me.mailbox)
+            {
+                continue;
+            }
+            self.accounts.push(Account {
+                token: Some(company.token),
+                server,
+                mailbox: company.me.mailbox,
+                email: company.me.email,
+                workspace: company.name,
+                my_role: company.me.role,
+                personal: false,
+                mail_on: company.me.mail,
+                joining: company.me.pending.then(Default::default),
+                folder: "Inbox",
+                ..Default::default()
+            });
+        }
+    }
+
     /// Parks the current account and shows the sign-in page.
     pub fn add_account(&mut self) {
         if self.token.is_none() {
@@ -178,6 +216,28 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn companies_join_the_switcher_once_and_only_while_signed_in() {
+        let list = || vec![api::Opened {
+            name: "Test Company".into(),
+            token: "c".into(),
+            me: api::Me { email: "a@g.com".into(), mailbox: "a@g.com".into(), personal: false, workspace: "testco".into(), role: "Owner".into(), pending: false, mail: false },
+        }];
+        let mut app = App::new();
+        app.server = "https://x.de".into();
+        app.token = Some("p".into());
+        app.mailbox = "a@in.x.de".into();
+        app.add_companies("gone", list());
+        assert!(app.accounts.is_empty());
+        app.add_companies("p", list());
+        app.add_companies("p", list());
+        assert_eq!(app.accounts.len(), 1);
+        assert_eq!(app.accounts[0].label(), "Test Company \u{b7} a@g.com");
+        let _ = app.switch_to(0);
+        assert_eq!((app.server.as_str(), app.token.as_deref()), ("https://x.de/w/testco", Some("c")));
+        assert_eq!(app.accounts.len(), 1);
+    }
 
     #[test]
     fn accounts_never_share_state() {

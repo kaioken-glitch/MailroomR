@@ -264,6 +264,10 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
 }
 
 fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
+    session_until(db, w, email, now() + 86_400)
+}
+
+fn session_until(db: &Connection, w: &Workspace, email: &str, expires: i64) -> Reply<String> {
     // The address exists from the first sign-in, so others can write to it straight away.
     if w.personal {
         personal::mailbox(db, w, email)?;
@@ -271,7 +275,7 @@ fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
     db.execute(
         "INSERT INTO sessions VALUES ($1,$2,$3,$4)",
-        params![hash(&token), w.slug, email, now() + 86_400],
+        params![hash(&token), w.slug, email, expires],
     )
     .map_err(broken)?;
     Ok(token)
@@ -330,11 +334,48 @@ fn identify(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
         .find("SELECT email FROM sessions WHERE hash=$1 AND workspace=$2 AND expires>$3", params![bearer(h), w.slug, now()], |r| r.get(0),)
         .map_err(broken)?
         .ok_or(out)?;
-    let role = role(db, w, &email)?.ok_or(out)?;
+    describe(db, w, email)?.ok_or(out)
+}
+
+/// What an address is in one workspace, or None if it has no access there.
+fn describe(db: &Connection, w: &Workspace, email: String) -> Reply<Option<Me>> {
+    let Some(role) = role(db, w, &email)? else { return Ok(None) };
     let external = !w.is_company(&email);
     let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
     let pending = onboarding::pending(db, w, &email)?;
-    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: !w.gmail() })
+    Ok(Some(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: !w.gmail() }))
+}
+
+#[derive(Serialize)]
+struct Opened { name: String, token: String, me: Me }
+
+/// A session for every company this address belongs to or is invited to, chosen from
+/// `memberships`. Each one ends when the personal session it came from does.
+fn open_companies(db: &Connection, config: &Config, email: &str, expires: i64) -> Reply<Vec<Opened>> {
+    let mine: Vec<String> = db
+        .query("SELECT company FROM memberships WHERE email=$1 AND status<>'ended' ORDER BY company", params![email], |r| r.get(0))
+        .map_err(broken)?;
+    let mut opened = Vec::new();
+    for slug in mine {
+        let Some(w) = config.workspaces.iter().find(|w| !w.personal && w.slug == slug) else { continue };
+        let Some(name) = onboarding::company(db, w)? else { continue };
+        let Some(me) = describe(db, w, email.to_string())? else { continue };
+        let token = session_until(db, w, email, expires)?;
+        opened.push(Opened { name, token, me });
+    }
+    Ok(opened)
+}
+
+/// Only a personal sign-in can open companies, so one company's session never leads to another.
+async fn workspaces(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<Opened>>> {
+    let w = workspace(&app.config, &h)?;
+    if !w.personal {
+        return Err((StatusCode::FORBIDDEN, "Sign in to your personal inbox first"));
+    }
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    let expires: i64 = db.one("SELECT expires FROM sessions WHERE hash=$1", params![bearer(&h)]).map_err(broken)?;
+    open_companies(&db, &app.config, &me.email, expires).map(Json)
 }
 
 async fn me(State(app): Shared, h: HeaderMap) -> Reply<Json<Me>> {
@@ -508,6 +549,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/verify", post(verify))
         .route("/auth/google", get(google_id).post(google_sign_in))
         .route("/me", get(me))
+        .route("/workspaces/open", post(workspaces))
         .route("/invitation", get(onboarding::get_invitation))
         .route("/invitation/accept", post(onboarding::post_accept))
         .route("/auth/logout", post(logout))

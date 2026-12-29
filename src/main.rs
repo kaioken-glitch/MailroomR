@@ -113,6 +113,7 @@ pub enum Message {
     Threads(String, Result<Vec<api::Thread>, String>),
     Server(String),
     Company(String),
+    Workspaces(String, Result<Vec<api::Opened>, String>),
     Invites(String, Result<Vec<api::Invite>, String>),
     SignOut,
     SignedOut,
@@ -519,12 +520,23 @@ impl App {
                 self.screen = Screen::Support;
                 self.chat = Default::default();
                 self.joining = me.pending.then(Default::default);
-                let first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
+                let mut first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
+                if me.personal {
+                    let key = token.clone();
+                    let companies = Task::perform(api::workspaces(self.server.clone(), token.clone()), move |r| Message::Workspaces(key.clone(), r));
+                    first = Task::batch([first, companies]);
+                }
                 // One timer serves every account.
                 if !std::mem::replace(&mut self.polling, true) {
                     return Task::batch([first, accounts::wait()]);
                 }
                 return first;
+            }
+            // An older server has no list, and the personal inbox works without one.
+            Message::Workspaces(key, result) => {
+                if let Ok(list) = result {
+                    self.add_companies(&key, list);
+                }
             }
             Message::Invitation(key, result) if self.token.as_ref() == Some(&key) => {
                 if let Some(join) = &mut self.joining {
@@ -778,6 +790,7 @@ impl App {
             | Message::Poll
             | Message::Chat(_)
             | Message::Switch(_)
+            | Message::Workspaces(..)
             | Message::AddAccount
             | Message::CancelAdd
             | Message::SignOut

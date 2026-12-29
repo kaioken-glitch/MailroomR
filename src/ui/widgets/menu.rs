@@ -63,7 +63,7 @@ pub fn menu(app: &App) -> Element<'_, Message> {
     list = list.push(divider());
     for (i, other) in app.accounts.iter().enumerate() {
         let unread = other.unread();
-        let name = text(marquee(&other.mailbox, ADDRESS_WIDTH + 2, 0)).size(12).wrapping(text::Wrapping::None);
+        let name = text(marquee(&other.label(), ADDRESS_WIDTH + 2, 0)).size(12).wrapping(text::Wrapping::None);
         let count = text(if unread > 0 { format!("{unread} new") } else { String::new() }).size(12).color(TEAL);
         let line = row![orb(other.mailbox.as_str(), 16), container(name).width(Fill).clip(true), count].spacing(12).align_y(Center);
         list = list.push(button(line).width(Fill).padding([8, 8]).style(item(false)).on_press(Message::Switch(i)));

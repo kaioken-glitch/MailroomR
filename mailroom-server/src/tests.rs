@@ -403,3 +403,43 @@ owners = ["boss@gmail.com"]
     }
     assert_eq!(config.address(&config.workspaces[1]), "https://mail.example/w/team");
 }
+
+#[test]
+fn memberships_choose_the_companies_and_keep_them_apart() {
+    let config = Config::parse(r#"
+[[workspace]]
+slug = "one"
+name = "One"
+sign_in = "gmail"
+hosts = []
+owners = ["a@gmail.com"]
+
+[[workspace]]
+slug = "two"
+name = "Two"
+sign_in = "gmail"
+hosts = []
+owners = ["b@gmail.com"]
+"#).unwrap();
+    let db = test_db();
+    onboarding::setup(&db, &config).unwrap();
+    let (one, two) = (&config.workspaces[0], &config.workspaces[1]);
+    let expires = now() + 60;
+
+    let mine = open_companies(&db, &config, "a@gmail.com", expires).unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!((mine[0].name.as_str(), mine[0].me.workspace.as_str()), ("One", "one"));
+    let mut h = HeaderMap::new();
+    h.insert("authorization", format!("Bearer {}", mine[0].token).parse().unwrap());
+    assert!(session(&db, one, &h).is_ok());
+    assert!(session(&db, two, &h).is_err());
+    assert!(open_companies(&db, &config, "stranger@gmail.com", expires).unwrap().is_empty());
+
+    // An invitation shows up as pending; removing the person takes it away.
+    db.execute("INSERT INTO invites VALUES ('two','a@gmail.com','Member')", params![]).unwrap();
+    onboarding::add(&db, two, "b@gmail.com", "a@gmail.com", "Member").unwrap();
+    let both = open_companies(&db, &config, "a@gmail.com", expires).unwrap();
+    assert_eq!(both.iter().map(|o| (o.me.workspace.as_str(), o.me.pending)).collect::<Vec<_>>(), [("one", false), ("two", true)]);
+    onboarding::remove(&db, two, "a@gmail.com").unwrap();
+    assert_eq!(open_companies(&db, &config, "a@gmail.com", expires).unwrap().len(), 1);
+}

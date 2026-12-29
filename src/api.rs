@@ -178,7 +178,26 @@ pub async fn verify(server: String, email: String, code: String) -> Result<(Stri
 
 fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
     let me = json(read(request("GET", server, "/me", Some(&token)).call())?)?;
-    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role"), pending: me["pending"].as_bool().unwrap_or(false), mail: me["mail"].as_bool().unwrap_or(true) }))
+    Ok((token, parse_me(&me)))
+}
+
+fn parse_me(me: &ureq::serde_json::Value) -> Me {
+    Me { email: text(me, "email"), mailbox: text(me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(me, "workspace"), role: text(me, "role"), pending: me["pending"].as_bool().unwrap_or(false), mail: me["mail"].as_bool().unwrap_or(true) }
+}
+
+/// A company the signed-in person belongs to, with its own session.
+#[derive(Debug, Clone)]
+pub struct Opened {
+    pub name: String,
+    pub token: String,
+    pub me: Me,
+}
+
+pub async fn workspaces(server: String, token: String) -> Result<Vec<Opened>, String> {
+    let list = json(read(request("POST", &server, "/workspaces/open", Some(&token)).call())?)?;
+    Ok(list.as_array().into_iter().flatten()
+        .map(|w| Opened { name: text(w, "name"), token: text(w, "token"), me: parse_me(&w["me"]) })
+        .collect())
 }
 
 /// Opens Google in the browser and waits, off the UI threads, for it to come back.

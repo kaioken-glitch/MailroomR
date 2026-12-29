@@ -1,0 +1,9 @@
+# Local test workspace. "you@acme.test" is the owner; .test addresses never receive real mail.
+bind = "127.0.0.1:8787"
+
+[[workspace]]
+slug = "acme"
+name = "Acme"
+hosts = ["127.0.0.1", "localhost"]
+domain = "acme.test"
+owners = ["you@acme.test"]

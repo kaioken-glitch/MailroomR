@@ -34,6 +34,7 @@ pub struct Account {
     pub outbox: Vec<api::Thread>,
     chat: crate::chat::State,
     pending: Vec<api::Invite>,
+    joining: Option<crate::ui::screens::onboarding::Join>,
 }
 
 impl Account {
@@ -115,6 +116,7 @@ impl App {
         swap(&mut self.outbox, &mut a.outbox);
         swap(&mut self.pending, &mut a.pending);
         swap(&mut self.chat, &mut a.chat);
+        swap(&mut self.joining, &mut a.joining);
     }
 
     fn clear_status(&mut self) {
@@ -141,6 +143,11 @@ impl App {
         }
         self.clear_status();
         self.screen = Screen::Support;
+        // A reply may have been dropped while this account was parked.
+        if let Some(join) = &mut self.joining {
+            join.busy = false;
+            return self.load_invitation();
+        }
         match &self.token {
             Some(t) => both(&self.server, t),
             None => iced::Task::none(),

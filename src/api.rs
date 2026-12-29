@@ -22,6 +22,18 @@ pub struct Me {
     pub personal: bool,
     pub workspace: String,
     pub role: String,
+    /// Invited but the policy is not accepted yet.
+    pub pending: bool,
+}
+#[derive(Debug, Clone)]
+pub struct Invitation {
+    pub company: String,
+    pub email: String,
+    pub role: String,
+    pub invited_by: String,
+    pub version: i64,
+    pub rules: Vec<String>,
+    pub clause: String,
 }
 #[derive(Debug, Clone)]
 pub struct Invite {
@@ -137,7 +149,7 @@ pub async fn verify(server: String, email: String, code: String) -> Result<(Stri
 
 fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
     let me = json(read(request("GET", server, "/me", Some(&token)).call())?)?;
-    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role") }))
+    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role"), pending: me["pending"].as_bool().unwrap_or(false) }))
 }
 
 /// Opens Google in the browser and waits, off the UI threads, for it to come back.
@@ -210,6 +222,23 @@ fn wait_for_code(listener: &TcpListener, state: &str) -> Result<String, String> 
         }
     }
     Err("Google sign-in timed out".into())
+}
+
+pub async fn invitation(server: String, token: String) -> Result<Invitation, String> {
+    let v = json(read(request("GET", &server, "/invitation", Some(&token)).call())?)?;
+    Ok(Invitation {
+        company: text(&v, "company"),
+        email: text(&v, "email"),
+        role: text(&v, "role"),
+        invited_by: text(&v, "invited_by"),
+        version: v["version"].as_i64().unwrap_or(0),
+        rules: v["rules"].as_array().map(|r| r.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+        clause: text(&v, "clause"),
+    })
+}
+
+pub async fn accept(server: String, token: String, version: i64) -> Result<(), String> {
+    read(request("POST", &server, "/invitation/accept", Some(&token)).send_json(ureq::json!({ "version": version }))).map(|_| ())
 }
 
 pub async fn logout(server: String, token: String) {

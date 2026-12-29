@@ -115,7 +115,7 @@ pub fn action<'a>(app: &App, label: &'a str, message: Message) -> button::Button
 
 pub fn primary(_: &Theme, status: button::Status) -> button::Style {
     let a = if status == button::Status::Disabled { 0.45 } else { 1.0 };
-    button::Style { background: Some(Color { a, ..TEAL }.into()), text_color: Color { a, ..Color::WHITE }, border: round(12.0, Color::TRANSPARENT), ..Default::default() }
+    button::Style { background: Some(Color { a, ..TEAL }.into()), text_color: Color { a, ..Color::WHITE }, border: round(999.0, Color::TRANSPARENT), ..Default::default() }
 }
 
 pub fn bold<'a>(value: impl text::IntoFragment<'a>) -> text::Text<'a> {

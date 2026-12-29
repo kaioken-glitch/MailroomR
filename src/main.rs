@@ -11,7 +11,7 @@ mod ui;
 use iced::widget::{row, text_editor};
 use iced::Element;
 use theme::spacing::Spacing;
-use ui::screens::{compose, inbox, members, sent, settings, signin, support};
+use ui::screens::{compose, inbox, members, onboarding, sent, settings, signin, support};
 
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, App::view)
@@ -116,6 +116,13 @@ pub enum Message {
     InviteRole(&'static str),
     MemberSearch(String),
     Resolve,
+    Invitation(String, Result<api::Invitation, String>),
+    ReloadInvitation,
+    JoinStep(u8),
+    Agree(bool),
+    Accept,
+    Accepted(String, Result<(), String>),
+    Joined,
 }
 
 pub struct App {
@@ -177,6 +184,8 @@ pub struct App {
     pub my_role: String,
     pub invite_note: String,
     pub notify: [[bool; 4]; 5],
+    /// Set while the open account still has to accept its invitation.
+    pub joining: Option<onboarding::Join>,
 }
 
 impl App {
@@ -239,6 +248,7 @@ impl App {
             my_role: String::new(),
             invite_note: String::new(),
             notify: [[true, true, false, true]; 5],
+            joining: None,
         }
     }
 
@@ -304,6 +314,14 @@ impl App {
         self.send_note = "Sending...".into();
         let key = token.clone();
         iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), move |r| Message::Delivered(key.clone(), reply, r))
+    }
+
+    /// Fetches the invitation for the open account, if it is still waiting to join.
+    pub fn load_invitation(&mut self) -> iced::Task<Message> {
+        let (Some(t), Some(join)) = (self.token.clone(), &mut self.joining) else { return iced::Task::none() };
+        join.error.clear();
+        let key = t.clone();
+        iced::Task::perform(api::invitation(self.server.clone(), t), move |r| Message::Invitation(key.clone(), r))
     }
 
     pub fn ids(&self) -> Vec<usize> {
@@ -439,12 +457,60 @@ impl App {
                 self.note_auth.clear();
                 self.screen = Screen::Support;
                 self.chat = Default::default();
-                let first = accounts::both(&self.server, &token);
+                self.joining = me.pending.then(Default::default);
+                let first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
                 // One timer serves every account.
                 if !std::mem::replace(&mut self.polling, true) {
                     return Task::batch([first, accounts::wait()]);
                 }
                 return first;
+            }
+            Message::Invitation(key, result) if self.token.as_ref() == Some(&key) => {
+                if let Some(join) = &mut self.joining {
+                    match result {
+                        Ok(info) => join.info = Some(info),
+                        Err(e) => join.error = e,
+                    }
+                }
+            }
+            Message::ReloadInvitation => return self.load_invitation(),
+            Message::Accept => {
+                if let (Some(t), Some(join)) = (self.token.clone(), &mut self.joining) {
+                    if let (Some(info), true, false) = (&join.info, join.agreed, join.busy) {
+                        let version = info.version;
+                        join.busy = true;
+                        join.error.clear();
+                        let key = t.clone();
+                        return Task::perform(api::accept(self.server.clone(), t, version), move |r| Message::Accepted(key.clone(), r));
+                    }
+                }
+            }
+            Message::Accepted(key, result) if self.token.as_ref() == Some(&key) => {
+                if let Some(join) = &mut self.joining {
+                    join.busy = false;
+                    match result {
+                        Ok(()) => join.step = 2,
+                        Err(e) => {
+                            // The policy may have changed, so read it again.
+                            join.agreed = false;
+                            join.error = e.clone();
+                            if e.starts_with("The policy changed") {
+                                if let Some(t) = self.token.clone() {
+                                    return Task::perform(api::invitation(self.server.clone(), t), move |r| Message::Invitation(key.clone(), r));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Replies for an account that is no longer open. It asks again when reopened.
+            Message::Invitation(..) | Message::Accepted(..) => {}
+            Message::Joined => {
+                self.joining = None;
+                self.screen = Screen::Support;
+                if let Some(t) = self.token.clone() {
+                    return accounts::both(&self.server, &t);
+                }
             }
             Message::Threads(key, result) if self.token.as_ref() == Some(&key) => match result {
                 Ok(list) => {
@@ -489,6 +555,7 @@ impl App {
                     self.pending.clear();
                     self.mail.clear();
                     self.my_role.clear();
+                    self.joining = None;
                     let out = Task::perform(api::logout(self.server.clone(), t), |_| Message::SignedOut);
                     if !self.accounts.is_empty() {
                         return Task::batch([out, self.switch_to(0)]);
@@ -625,7 +692,23 @@ impl App {
             Message::ToggleSidebar => self.collapsed = !self.collapsed,
             Message::Snooze => toggle_all(&self.conversation(), &mut self.snoozed),
             Message::Assign => toggle_all(&self.conversation(), &mut self.mine),
-            Message::RequestCode
+            Message::JoinStep(step) => {
+                if let Some(join) = &mut self.joining {
+                    join.step = step;
+                    join.error.clear();
+                }
+            }
+            Message::Agree(v) => {
+                if let Some(join) = &mut self.joining {
+                    join.agreed = v;
+                }
+            }
+            Message::Invitation(..)
+            | Message::ReloadInvitation
+            | Message::Accept
+            | Message::Accepted(..)
+            | Message::Joined
+            | Message::RequestCode
             | Message::CodeSent(_)
             | Message::VerifyCode
             | Message::Google
@@ -695,6 +778,9 @@ impl App {
                 .style(ui::widgets::soft(true))
                 .on_press(Message::CancelAdd);
             return iced::widget::stack![signin::view(self), iced::widget::container(back).padding(16)].into();
+        }
+        if let Some(join) = &self.joining {
+            return onboarding::view(self, join);
         }
         let page = match self.screen {
             Screen::SignIn | Screen::MagicLink | Screen::Verify => support::view(self),

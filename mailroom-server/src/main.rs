@@ -6,6 +6,7 @@ mod db;
 mod google;
 mod inbound;
 mod mail;
+mod onboarding;
 mod personal;
 mod team;
 #[cfg(test)]
@@ -17,7 +18,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use config::{domain_of, free_mail, normalize, Config, Workspace};
+use config::{free_mail, normalize, Config, Workspace};
 use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
 use crate::db::Connection;
 use serde::{Deserialize, Serialize};
@@ -48,7 +49,7 @@ struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
 struct Health { ok: bool, service: &'static str }
 #[derive(Serialize)]
-struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool }
+struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool }
 #[derive(Serialize)]
 struct Invite { email: String, role: String, external: bool }
 #[derive(Serialize)]
@@ -70,6 +71,7 @@ const CODES_PER_DAY: i64 = 10;
 const FAILS_PER_DAY: i64 = 15;
 /// Stops made-up company addresses from running up the mail bill.
 const WORKSPACE_CODES_PER_DAY: i64 = 90;
+const INVITES_PER_DAY: i64 = 50;
 const TOO_MANY: Fail = (StatusCode::TOO_MANY_REQUESTS, "Too many attempts. Try again tomorrow.");
 
 /// Events of one kind in the last 24 hours, for one address or (email = None) a whole workspace.
@@ -162,7 +164,7 @@ fn workspace<'a>(config: &'a Config, h: &HeaderMap) -> Reply<&'a Workspace> {
 
 /// The one access rule, used at sign-in and again on every signed-in request.
 fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static str>> {
-    let company = domain_of(email) == w.domain;
+    let company = w.is_company(email);
     if w.owners.iter().any(|o| o == email) {
         return Ok(Some("Owner"));
     }
@@ -179,12 +181,15 @@ fn role(db: &Connection, w: &Workspace, email: &str) -> Reply<Option<&'static st
     if free_mail(email) && !w.allow_free_mail {
         return Ok(None);
     }
+    // A company workspace admits only its owners and the people they invite.
+    let invite_only = onboarding::company(db, w)?.is_some();
     let invited: Option<String> = db
         .find("SELECT role FROM invites WHERE workspace=$1 AND email=$2", params![&w.slug, email], |r| r.get(0))
         .map_err(broken)?;
     Ok(match invited.as_deref() {
         Some("Admin") if company => Some("Admin"),
         Some(_) => Some("Member"),
+        None if invite_only => None,
         None if company || w.external.iter().any(|e| e == email) => Some("Member"),
         None => None,
     })
@@ -286,21 +291,32 @@ fn bearer(h: &HeaderMap) -> String {
     )
 }
 
+/// A signed-in person who has finished joining. Everything that shows company data uses this.
 fn session(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
+    let me = identify(db, w, h)?;
+    if me.pending {
+        return Err((StatusCode::FORBIDDEN, "Accept your invitation first"));
+    }
+    Ok(me)
+}
+
+/// Who is signed in, whether or not they have accepted yet.
+fn identify(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
     let out = (StatusCode::UNAUTHORIZED, "Signed out");
     let email: String = db
         .find("SELECT email FROM sessions WHERE hash=$1 AND workspace=$2 AND expires>$3", params![bearer(h), w.slug, now()], |r| r.get(0),)
         .map_err(broken)?
         .ok_or(out)?;
     let role = role(db, w, &email)?.ok_or(out)?;
-    let external = domain_of(&email) != w.domain;
+    let external = !w.is_company(&email);
     let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
-    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal })
+    let pending = onboarding::pending(db, w, &email)?;
+    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending })
 }
 
 async fn me(State(app): Shared, h: HeaderMap) -> Reply<Json<Me>> {
     let w = workspace(&app.config, &h)?;
-    session(&app.db.lock().unwrap(), w, &h).map(Json)
+    identify(&app.db.lock().unwrap(), w, &h).map(Json)
 }
 
 async fn logout(State(app): Shared, h: HeaderMap) -> Reply<String> {
@@ -341,7 +357,7 @@ fn list(db: &Connection, w: &Workspace) -> Reply<Json<Vec<Invite>>> {
     let rows = db
         .query("SELECT email, role FROM invites WHERE workspace=$1 ORDER BY email", params![w.slug], |r| {
             let email: String = r.get(0)?;
-            let external = domain_of(&email) != w.domain;
+            let external = !w.is_company(&email);
             Ok(Invite { email, role: r.get(1)?, external })
         })
         .map_err(broken)?;
@@ -362,23 +378,49 @@ async fn invites(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<Invite>>> {
 
 async fn invite(State(app): Shared, h: HeaderMap, Json(new): Json<NewInvite>) -> Reply<Json<Vec<Invite>>> {
     let w = workspace(&app.config, &h)?;
+    // The database lock is released before the email goes out.
+    let email = normalize(&new.email).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
+    let (rows, mail) = {
     let db = app.db.lock().unwrap();
     let me = manager(&db, w, &h)?;
-    let email = normalize(&new.email).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
     if free_mail(&email) && !w.allow_free_mail {
         return Err((StatusCode::BAD_REQUEST, "Free mail addresses are blocked for this workspace"));
     }
     if !["Admin", "Member"].contains(&new.role.as_str()) {
         return Err((StatusCode::BAD_REQUEST, "Role must be Admin or Member"));
     }
-    if new.role == "Admin" && domain_of(&email) != w.domain {
+    if new.role == "Admin" && !w.is_company(&email) {
         return Err((StatusCode::BAD_REQUEST, "Outside addresses can only be Members"));
     }
     if me.role != "Owner" && (new.role == "Admin" || invited_role(&db, w, &email)?.as_deref() == Some("Admin")) {
         return Err((StatusCode::FORBIDDEN, "Only an owner can manage admins"));
     }
     db.execute("INSERT INTO invites VALUES ($1,$2,$3) ON CONFLICT(workspace,email) DO UPDATE SET role=excluded.role", params![&w.slug, &email, &new.role]).map_err(broken)?;
-    list(&db, w)
+    let mut mail = None;
+    if let Some(company) = onboarding::company(&db, w)? {
+        if onboarding::add(&db, w, &me.email, &email, &new.role)? {
+            if recent(&db, &w.slug, None, "invite")? >= INVITES_PER_DAY {
+                return Err((StatusCode::TOO_MANY_REQUESTS, "Invited, but today's email limit is used up"));
+            }
+            record(&db, &w.slug, &email, "invite")?;
+            let server = app.config.address(w);
+            mail = Some(onboarding::email(&company, &me.email, &email, &new.role, &server));
+        }
+    }
+    (list(&db, w)?, mail)
+    };
+    if let Some((subject, text, html)) = mail {
+        let (mailer, to) = (app.clone(), email.clone());
+        tokio::task::spawn_blocking(move || mailer.mailer.send_invite(&to, &subject, &text, &html))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r)
+            .map_err(|e| {
+                eprintln!("[{}] could not email the invitation to {email}: {e}", w.slug);
+                (StatusCode::BAD_GATEWAY, "Invited, but the email didn't send. Add the invite again to retry.")
+            })?;
+    }
+    Ok(rows)
 }
 
 async fn revoke(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply<Json<Vec<Invite>>> {
@@ -395,6 +437,9 @@ async fn revoke(State(app): Shared, h: HeaderMap, Json(ask): Json<Ask>) -> Reply
         "DELETE FROM sessions WHERE workspace=$1 AND email=$2",
     ] {
         db.execute(sql, params![&w.slug, &email]).map_err(broken)?;
+    }
+    if onboarding::company(&db, w)?.is_some() {
+        onboarding::remove(&db, w, &email)?;
     }
     list(&db, w)
 }
@@ -419,7 +464,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let inbound = inbound::credentials()?;
     println!("Inbound mail: {}", if inbound.is_some() { "on" } else { "off" });
     let url = std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL to the Postgres connection string")?;
-    let db = Mutex::new(open(&url)?);
+    let db = open(&url)?;
+    onboarding::setup(&db, &config)?;
+    let db = Mutex::new(db);
     let app = Router::new()
         .route("/health", get(health))
         .route("/threads", get(threads))
@@ -435,6 +482,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/verify", post(verify))
         .route("/auth/google", get(google_id).post(google_sign_in))
         .route("/me", get(me))
+        .route("/invitation", get(onboarding::get_invitation))
+        .route("/invitation/accept", post(onboarding::post_accept))
         .route("/auth/logout", post(logout))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))

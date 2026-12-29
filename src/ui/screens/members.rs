@@ -72,7 +72,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let note = if !app.manages() {
         "Only owners and admins can manage invites."
     } else if app.invite_note.is_empty() {
-        "No email is sent. Tell the person the server address."
+        "In a company workspace, they get an email with how to join."
     } else {
         &app.invite_note
     };

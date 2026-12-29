@@ -1,6 +1,6 @@
 //! Group chat. Only members can read a group; in a broadcast group only its admin can post.
 use super::{
-    broken, config::{domain_of, normalize, Workspace}, personal, recent, record, session, workspace, Me, Reply, Shared,
+    broken, config::{normalize, Workspace}, personal, recent, record, session, workspace, Me, Reply, Shared,
 };
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
 use crate::{db::Connection, params};
@@ -24,7 +24,7 @@ pub struct NewPost { pub body: String }
 
 /// Chat is for people with an address here. Outside members of a company workspace have none.
 fn insider(w: &Workspace, me: &Me) -> Reply<()> {
-    if domain_of(&me.mailbox) != w.domain {
+    if !w.is_company(&me.mailbox) {
         return Err((StatusCode::FORBIDDEN, "Chat is for addresses on this server"));
     }
     Ok(())
@@ -34,7 +34,7 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, new: NewGroup) -> Reply<i
     insider(w, me)?;
     let mut members = vec![me.mailbox.clone()];
     for raw in &new.members {
-        let address = normalize(raw).filter(|a| domain_of(a) == w.domain);
+        let address = normalize(raw).filter(|a| w.is_company(a));
         let Some(address) = address else { return Err((StatusCode::BAD_REQUEST, "Members need addresses on this server")) };
         // Company workspaces have no mailbox table entries, so any company address is accepted there.
         if w.personal && !personal::exists(db, w, &address).map_err(broken)? {

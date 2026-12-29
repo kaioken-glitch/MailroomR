@@ -1,5 +1,5 @@
 //! Delivers sign-in codes through Postmark or Resend (HTTPS), or any SMTP server.
-use lettre::{transport::smtp::authentication::Credentials, Message, SmtpTransport, Transport};
+use lettre::{message::MultiPart, transport::smtp::authentication::Credentials, Message, SmtpTransport, Transport};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -98,6 +98,20 @@ impl Mailer {
 
     /// Blocking. `sender` replaces the configured From address. Errors never contain the key.
     pub fn send(&self, sender: Option<&str>, to: &str, subject: &str, body: &str) -> Result<String, String> {
+        self.deliver(sender, to, subject, body, None)
+    }
+
+    /// The invitation email. A dry run saves it to invite-preview.html so it can be opened in a browser.
+    pub fn send_invite(&self, to: &str, subject: &str, text: &str, html: &str) -> Result<String, String> {
+        if matches!(self, Mailer::DryRun) {
+            std::fs::write("invite-preview.html", html).map_err(|e| e.to_string())?;
+            println!("DEV ONLY  invitation to {to}: {subject}\n{text}\nOpen invite-preview.html to see the email.");
+            return Ok("dry-run".into());
+        }
+        self.deliver(None, to, subject, text, Some(html))
+    }
+
+    fn deliver(&self, sender: Option<&str>, to: &str, subject: &str, body: &str, html: Option<&str>) -> Result<String, String> {
         let (provider, url, key, from) = match self {
             Mailer::DryRun => {
                 println!("DEV ONLY  mail to {to}: {subject}");
@@ -107,9 +121,12 @@ impl Mailer {
                 let message = Message::builder()
                     .from(sender.unwrap_or(from).parse().map_err(|_| "sender is not a valid address")?)
                     .to(to.parse().map_err(|_| "recipient is not a valid address")?)
-                    .subject(subject)
-                    .body(body.to_string())
-                    .map_err(|e| e.to_string())?;
+                    .subject(subject);
+                let message = match html {
+                    Some(html) => message.multipart(MultiPart::alternative_plain_html(body.to_string(), html.to_string())),
+                    None => message.body(body.to_string()),
+                }
+                .map_err(|e| e.to_string())?;
                 // SMTP gives no message ID, so log the server's reply line instead.
                 return relay
                     .send(&message)
@@ -122,15 +139,23 @@ impl Mailer {
         let name = provider.name();
         let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(8)).build();
         let request = agent.post(url).set("Accept", "application/json").set("User-Agent", "mailroom-server");
-        let reply = match provider {
-            Provider::Postmark => request.set("X-Postmark-Server-Token", key).send_json(ureq::json!({
+        let mut payload = match provider {
+            Provider::Postmark => ureq::json!({
                 "From": from, "To": to, "Subject": subject, "TextBody": body,
                 "MessageStream": "outbound", "TrackOpens": false, "TrackLinks": "None"
-            })),
-            Provider::Resend => request.set("Authorization", &format!("Bearer {key}")).send_json(ureq::json!({
+            }),
+            Provider::Resend => ureq::json!({
                 "from": from, "to": [to], "subject": subject, "text": body
-            })),
+            }),
         };
+        if let Some(html) = html {
+            payload[if *provider == Provider::Postmark { "HtmlBody" } else { "html" }] = html.into();
+        }
+        let request = match provider {
+            Provider::Postmark => request.set("X-Postmark-Server-Token", key),
+            Provider::Resend => request.set("Authorization", &format!("Bearer {key}")),
+        };
+        let reply = request.send_json(payload);
         let scrub = |text: String| text.replace(key.as_str(), "[key]");
         match reply {
             Ok(r) if r.status() == 200 => {

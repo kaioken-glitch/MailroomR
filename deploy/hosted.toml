@@ -8,6 +8,8 @@ mail_from = "support@in.mailroom.com.de"
 [[workspace]]
 slug = "mailroom"
 hosts = ["mailroomr.onrender.com"]
+name = "Mailroom"
+sign_in = "gmail"
 domain = "in.mailroom.com.de"
 owners = ["satori@in.mailroom.com.de"]
 shared = ["support@in.mailroom.com.de"]

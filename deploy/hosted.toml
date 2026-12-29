@@ -9,6 +9,6 @@ mail_from = "support@in.mailroom.com.de"
 slug = "mailroom"
 hosts = ["mailroomr.onrender.com"]
 name = "Mailroom"
-sign_in = "lightningcyranus@gmail.com"
+sign_in = "gmail"
 owners = ["satori@in.mailroom.com.de"]
 allow_free_mail = true

@@ -1,4 +1,4 @@
-use crate::theme::colors::{bg, muted, TEAL};
+use crate::theme::colors::{TEAL, amber, bg, green, muted};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input};
@@ -26,6 +26,17 @@ fn dot<'a>(color: Color) -> Element<'a, Message> {
         .into()
 }
 
+/// Where an invitation stands. Older servers send nothing, so nothing is shown.
+fn standing<'a>(status: &str) -> Element<'a, Message> {
+    let (kind, word, color) = match status {
+        "active" => (Mark::Solid, "Joined", green()),
+        "invited" => (Mark::Ticked, "Invited", amber()),
+        "ended" => (Mark::Hollow, "Ended", muted()),
+        _ => return space::horizontal().width(0).into(),
+    };
+    row![mark(kind, 11.0), text(word).size(12).color(color)].spacing(6).align_y(Center).width(72).into()
+}
+
 fn tinted(color: Color) -> iced::Border {
     round(999.0, Color { a: 0.5, ..color })
 }
@@ -34,7 +45,13 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let head = row![
         bold(format!("{} access", app.workspace)).size(16),
         space::horizontal(),
-        text(format!("{} invited", app.pending.len())).size(13).color(muted())
+        // Older servers don't say who joined, so don't claim nobody has.
+        text(match app.pending.iter().filter(|i| i.status == "active").count() {
+            0 => format!("{} invited", app.pending.len()),
+            joined => format!("{} invited, {joined} of them joined", app.pending.len()),
+        })
+            .size(13)
+            .color(muted())
     ]
     .align_y(Center);
 
@@ -96,6 +113,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 row![
                     orb(&inv.email, 34),
                     column![bold(inv.email.as_str()).size(13), text(kind).size(13).color(muted())].width(Fill),
+                    standing(&inv.status),
                     container(text(inv.role.as_str()).size(12).color(color))
                         .padding([4, 10])
                         .style(move |_| container::Style {
@@ -113,12 +131,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let body = column![head, divider(), invite, divider(), list, divider(), text(app.workspace.as_str()).size(13).color(muted())].spacing(16);
-    scrollable(
-        container(container(body).padding(24).max_width(860).style(boxed(bg(), 20.0)))
-            .center_x(Fill)
-            .padding(24),
-    )
-    .width(Fill)
-    .height(Fill)
-    .into()
+    framed(scrollable(container(body.max_width(860)).center_x(Fill).padding(24)).width(Fill).height(Fill))
 }

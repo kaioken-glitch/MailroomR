@@ -6,7 +6,6 @@ use iced::widget::{button, column, container, mouse_area, opaque, row, space, st
 use iced::{Center, Color, Element, Fill};
 
 pub const STATUSES: [&str; 3] = ["Online", "Busy", "Offline"];
-const RED: Color = iced::color!(0xF87171);
 /// Letters of the address that fit beside the copy button.
 pub const ADDRESS_WIDTH: usize = 21;
 const COPY: &str = "M9 9h11v11H9zM5 15H4V4h11v1";
@@ -33,22 +32,13 @@ mod tests {
     }
 }
 
-/// Each status differs in shape as well as colour: solid, barred, hollow.
-fn dot<'a>(status: usize, size: f32) -> Element<'a, Message> {
-    let color = [iced::color!(0x34D399), RED, iced::color!(0x8A8A8A)][status];
-    let fill = if status == 2 { surface() } else { color };
-    let mark: Element<'a, Message> = if status == 1 {
-        container("").width(size * 0.5).height(2).style(move |_| container::Style { background: Some(Color::WHITE.into()), ..Default::default() }).into()
-    } else {
-        space::horizontal().width(0).into()
-    };
-    container(mark).center_x(size).center_y(size)
-        .style(move |_| container::Style { background: Some(fill.into()), border: iced::Border { color: if status == 2 { color } else { surface() }, width: 2.0, radius: (size / 2.0).into() }, ..Default::default() })
-        .into()
+/// The mark for a place in `STATUSES`.
+pub fn kind(status: usize) -> Mark {
+    [Mark::Solid, Mark::Barred, Mark::Hollow][status]
 }
 
 pub fn face<'a>(name: &str, status: usize, size: u32) -> Element<'a, Message> {
-    stack![orb(name, size), container(dot(status, 12.0)).width(size).height(size).align_right(size).align_bottom(size)].into()
+    stack![orb(name, size), container(mark(kind(status), 12.0)).width(size).height(size).align_right(size).align_bottom(size)].into()
 }
 
 fn entry<'a>(lead: Element<'a, Message>, label: &'a str, color: Color, on: bool, msg: Message) -> Element<'a, Message> {
@@ -68,7 +58,7 @@ pub fn menu(app: &App) -> Element<'_, Message> {
     button(icon(if app.copied { CHECK } else { COPY }, if app.copied { TEAL } else { muted() })).padding(6).style(item(false)).on_press(Message::CopyAddress)].spacing(12).align_y(Center).padding(8);
     let mut list = column![header, divider()].spacing(4);
     for (i, label) in STATUSES.into_iter().enumerate() {
-        list = list.push(entry(dot(i, 12.0), label, ink(), app.status == i, Message::Status(i)));
+        list = list.push(entry(mark(kind(i), 12.0), label, ink(), app.status == i, Message::Status(i)));
     }
     list = list.push(divider());
     for (i, other) in app.accounts.iter().enumerate() {
@@ -85,7 +75,7 @@ pub fn menu(app: &App) -> Element<'_, Message> {
         .push(entry(icon(SORT, muted()), "Settings", ink(), false, Message::Go(Screen::Settings)))
         .push(entry(icon(BULB, muted()), theme, ink(), false, Message::ToggleDark))
         .push(divider())
-        .push(entry(icon(PANEL, RED), "Sign out", RED, false, Message::SignOut));
+        .push(entry(icon(PANEL, colors::red()), "Sign out", colors::red(), false, Message::SignOut));
     let panel = container(list).padding(8).width(248)
         .style(|_| container::Style { background: Some(surface().into()), border: round(16.0, line()), shadow: iced::Shadow { color: Color { a: 0.4, ..Color::BLACK }, offset: iced::Vector::new(0.0, 8.0), blur_radius: 24.0 }, ..Default::default() });
     let away = mouse_area(container("").width(Fill).height(Fill)).on_press(Message::Menu);

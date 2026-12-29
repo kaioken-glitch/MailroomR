@@ -1,6 +1,6 @@
 pub mod menu;
 use std::sync::LazyLock;
-use crate::theme::colors::{self, TEAL, bg, ink, line, muted, side, surface, tint};
+use crate::theme::colors::{self, AMBER, GREEN, GREY, RED, TEAL, bg, ink, line, muted, side, surface, tint};
 use crate::theme::spacing::{BODY, TITLE};
 use crate::{App, Message, Screen};
 use iced::widget::{button, column, container, image, row, space, svg, text, text_input};
@@ -79,14 +79,78 @@ pub fn item(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     }
 }
 
-/// List drawer, divider, body: the shell Chat and Sent share.
+/// The one frame every page sits in, so that switching pages never changes its size.
+pub fn framed<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let panel = container(content).width(Fill).height(Fill).style(boxed(bg(), 14.0)).clip(true);
+    container(panel).padding(8).width(Fill).height(Fill).style(fill(side())).into()
+}
+
+/// Status marks differ in shape as well as colour.
+#[derive(Clone, Copy)]
+pub enum Mark {
+    /// Online, joined, sent.
+    Solid,
+    /// Busy.
+    Barred,
+    /// Away, invited, waiting.
+    Ticked,
+    /// Offline, ended.
+    Hollow,
+}
+
+impl Mark {
+    pub fn color(self) -> Color {
+        match self {
+            Mark::Solid => GREEN,
+            Mark::Barred => RED,
+            Mark::Ticked => AMBER,
+            Mark::Hollow => GREY,
+        }
+    }
+}
+
+pub fn mark<'a>(kind: Mark, size: f32) -> Element<'a, Message> {
+    let color = kind.color();
+    let hollow = matches!(kind, Mark::Hollow);
+    let stroke = |width: f32, height: f32| -> Element<'a, Message> {
+        container("").width(width).height(height).style(fill(Color::WHITE)).into()
+    };
+    let inside = match kind {
+        Mark::Barred => stroke(size * 0.5, 2.0),
+        Mark::Ticked => stroke(2.0, size * 0.5),
+        _ => space::horizontal().width(0).into(),
+    };
+    let back = if hollow { surface() } else { color };
+    let edge = if hollow { color } else { surface() };
+    container(inside)
+        .center_x(size)
+        .center_y(size)
+        .style(move |_| container::Style {
+            background: Some(back.into()),
+            border: iced::Border { color: edge, width: if size < 11.0 && !hollow { 0.0 } else { 2.0 }, radius: (size / 2.0).into() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// The line under a message being sent: green once sent, amber while waiting, red if it failed.
+pub fn send_status<'a>(note: &'a str) -> Element<'a, Message> {
+    let (kind, color) = match note {
+        "Sent" => (Mark::Solid, colors::green()),
+        "Sending..." => (Mark::Ticked, colors::amber()),
+        _ => (Mark::Barred, colors::red()),
+    };
+    row![mark(kind, 10.0), text(note).size(12).color(color)].spacing(6).align_y(Center).into()
+}
+
+/// List drawer, divider, body: the shell Chat uses.
 pub fn two_pane<'a>(drawer: impl Into<Element<'a, Message>>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let panel = row![
         container(drawer).width(312).height(Fill),
         container("").width(1).height(Fill).style(fill(line())),
         container(body).width(Fill).height(Fill),
     ];
-    container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+    framed(panel)
 }
 
 /// A page in the body: 48 px padding, at most 640 px wide, scrolling when the window is short.
@@ -287,11 +351,14 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
     nav = nav.push(section("More", app.more, Some(Message::More)));
     if app.more {
         nav = nav.push(list(MAIL, "All mail", 0));
-        nav = nav.push(list(TRASH, "Trash", count("Trash")));
+        nav = nav.push(entry(TRASH, Some(RED), "Trash", count("Trash"), listing("Trash"), Message::List("Trash")));
     }
 
     let name = crate::domain::person(&app.mailbox);
-    let who = column![bold(name).size(13), text(app.mailbox.as_str()).size(12).color(muted()).wrapping(text::Wrapping::None)];
+    // The address is in the account menu; this line says how others see you.
+    let tone = [colors::green(), colors::red(), muted()][app.status];
+    let state = row![mark(menu::kind(app.status), 10.0), text(menu::STATUSES[app.status]).size(12).color(tone)].spacing(6).align_y(Center);
+    let who = column![bold(name).size(13), state];
     let me = button(row![menu::face(app.display_name(), app.status, 28), container(who).width(Fill).clip(true)].spacing(10).align_y(Center))
         .width(Fill)
         .padding(8)

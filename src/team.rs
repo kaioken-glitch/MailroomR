@@ -1,7 +1,7 @@
 //! The presence card and the project folder tree shown inside a group chat.
 use crate::api::{Group, Item, Seen};
 use crate::chat::Msg;
-use crate::theme::colors::{ink, muted, surface, TEAL};
+use crate::theme::colors::{ink, muted, surface, GREEN, TEAL};
 use crate::ui::widgets::*;
 use crate::Message;
 use iced::widget::{button, column, container, row, scrollable, space, stack, text, text_input};
@@ -49,15 +49,20 @@ fn flatten<'a>(items: &'a [Item], open: &HashSet<i64>, newest_first: bool) -> Ve
     out
 }
 
+fn kind(state: &str) -> Mark {
+    match state {
+        "online" | "typing" => Mark::Solid,
+        "busy" => Mark::Barred,
+        "away" => Mark::Ticked,
+        _ => Mark::Hollow,
+    }
+}
+
 fn dot<'a>(state: &str) -> Element<'a, Message> {
-    let (color, width, label) = match state {
-        "typing" => (Color::WHITE, 20, "•••"),
-        "online" => (iced::color!(0x4ADE80), 11, ""),
-        "busy" => (iced::color!(0xF87171), 11, ""),
-        "away" => (iced::color!(0xFBBF24), 11, ""),
-        _ => (iced::color!(0x52525B), 11, ""),
-    };
-    container(text(label).size(9).color(Color::BLACK)).center_x(width).center_y(11).style(boxed(color, 999.0)).into()
+    if state != "typing" {
+        return mark(kind(state), 12.0);
+    }
+    container(text("•••").size(9).color(Color::BLACK)).center_x(20).center_y(11).style(boxed(GREEN, 999.0)).into()
 }
 
 /// Overlapping pictures, people who are here first, then "+N".
@@ -88,7 +93,14 @@ pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team) -> E
         format!("{} typing...", typing.join(", "))
     } else {
         let others = group.members.len().saturating_sub(1);
-        format!("You and {others} {} · {here} here now", if others == 1 { "other" } else { "others" })
+        let mut line = format!("You and {others} {} · {here} here now", if others == 1 { "other" } else { "others" });
+        for state in ["busy", "away"] {
+            let n = team.seen.iter().filter(|s| s.state == state && s.mailbox != me).count();
+            if n > 0 {
+                line.push_str(&format!(" · {n} {state}"));
+            }
+        }
+        line
     };
     let top = container(
         row![column![bold(title).size(15), text(line).size(13).color(muted())].spacing(8).width(Fill), faces(&team.seen)]
@@ -106,7 +118,10 @@ pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team) -> E
     let actions = row![
         action(PLUS, "Join".into(), Msg::Join, !team.left),
         action(USER, "Leave".into(), Msg::Leave, team.left),
-        action(DASHED, format!("Status: {}", STATUSES[team.status]), Msg::NextStatus, false),
+        button(row![mark(kind(STATUSES[team.status]), 12.0), bold(format!("Status: {}", STATUSES[team.status])).size(13)].spacing(8).align_y(Center))
+            .padding([7, 16])
+            .style(soft(false))
+            .on_press(Message::Chat(Msg::NextStatus)),
         action(CLOCK, if team.paused { "Resume".into() } else { "Pause".into() }, Msg::Pause, team.paused),
     ]
     .spacing(8);

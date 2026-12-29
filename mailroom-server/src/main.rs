@@ -51,7 +51,7 @@ struct Health { ok: bool, service: &'static str }
 #[derive(Serialize)]
 struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool, mail: bool }
 #[derive(Serialize)]
-struct Invite { email: String, role: String, external: bool }
+struct Invite { email: String, role: String, external: bool, status: String }
 #[derive(Serialize)]
 struct ThreadSummary {
     id: i64,
@@ -355,10 +355,12 @@ fn manager(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
 
 fn list(db: &Connection, w: &Workspace) -> Reply<Json<Vec<Invite>>> {
     let rows = db
-        .query("SELECT email, role FROM invites WHERE workspace=$1 ORDER BY email", params![w.slug], |r| {
+        .query("SELECT i.email, i.role, COALESCE(m.status, '') FROM invites i
+                LEFT JOIN memberships m ON m.company=i.workspace AND m.email=i.email
+                WHERE i.workspace=$1 ORDER BY i.email", params![w.slug], |r| {
             let email: String = r.get(0)?;
             let external = !w.is_company(&email);
-            Ok(Invite { email, role: r.get(1)?, external })
+            Ok(Invite { email, role: r.get(1)?, external, status: r.get(2)? })
         })
         .map_err(broken)?;
     Ok(Json(rows))

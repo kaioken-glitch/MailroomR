@@ -42,6 +42,8 @@ pub struct Invite {
     pub email: String,
     pub role: String,
     pub external: bool,
+    /// "invited" or "active"; empty when the server doesn't say.
+    pub status: String,
 }
 #[derive(Debug, Clone)]
 pub struct Thread {
@@ -136,6 +138,7 @@ fn invite_list(body: String) -> Result<Vec<Invite>, String> {
             email: text(v, "email"),
             role: text(v, "role"),
             external: v["external"].as_bool().unwrap_or(true),
+            status: text(v, "status"),
         })
         .collect())
 }

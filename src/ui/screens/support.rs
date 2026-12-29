@@ -1,11 +1,9 @@
 use crate::domain::{internal, person, short_time};
-use crate::theme::colors::{TEAL, bg, ink, line, muted, side, surface};
+use crate::theme::colors::{TEAL, amber, bg, green, ink, line, muted, surface};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Color, Element, Fill};
-
-const AMBER: Color = iced::color!(0xFBBF24);
 
 fn label<'a>(path: &str, value: &'a str, color: Color) -> Element<'a, Message> {
     row![icon(path, color), text(value).size(12).color(color)].spacing(6).align_y(Center).into()
@@ -18,9 +16,9 @@ fn drop<'a>(lead: Element<'a, Message>, value: &'a str, msg: Message) -> Element
 /// Company mail is marked Internal; only outside senders are Verified or Unverified.
 fn standing(internal: bool, verified: bool) -> (&'static str, &'static str, Color) {
     match (verified, internal) {
-        (false, _) => (ALERT, "Unverified", AMBER),
+        (false, _) => (ALERT, "Unverified", amber()),
         (true, true) => (USER, "Internal", muted()),
-        (true, false) => (CHECK, "Verified", TEAL),
+        (true, false) => (CHECK, "Verified", green()),
     }
 }
 
@@ -97,7 +95,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         };
         let none = container(text(message).color(muted())).center(Fill);
         let panel = row![left, container("").width(1).height(Fill).style(fill(line())), none];
-        return container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into();
+        return framed(panel);
     }
 
     let i = app.selected;
@@ -133,10 +131,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     for got in app.mail.iter().filter(|x| x.company == m.company) {
         let mut body = column![bold(got.subject.as_str()).size(13), text(got.body.as_str()).size(14)].spacing(6);
         if !got.verified {
-            body = body.push(label(ALERT, "Sender not verified", AMBER));
+            body = body.push(label(ALERT, "Sender not verified", amber()));
         }
         for (_, note) in app.notes.iter().filter(|n| n.0 == got.id) {
-            body = body.push(label(CARD, note, AMBER));
+            body = body.push(label(CARD, note, amber()));
         }
         entries.push((&got.time, got.id, false, bubble(false, person(&got.from), Some(&got.company), &got.time, body.into())));
     }
@@ -157,7 +155,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let key = |k| container(text(k).size(11).color(muted())).padding([2, 6]).style(boxed(surface(), 6.0));
     let hint = if app.note { "Add an internal note".to_string() } else { format!("Write a reply to {}", person(&m.from)) };
     let composer = column![
-        row![modes, space::horizontal(), text(if app.note || app.send_note.is_empty() { format!("To {}", m.company) } else { app.send_note.clone() }).size(12).color(muted())].align_y(Center),
+        row![modes, space::horizontal(), if app.note || app.send_note.is_empty() {
+            Element::from(text(format!("To {}", m.company)).size(12).color(muted()))
+        } else {
+            send_status(&app.send_note)
+        }].align_y(Center),
         text_input(&hint, &app.reply).size(14).on_input(Message::ReplyText).on_submit(Message::Send).padding([16, 4])
             .style(|t, st| text_input::Style { background: Color::TRANSPARENT.into(), border: iced::Border::default(), ..field(t, st) }),
         row![
@@ -183,5 +185,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     .width(Fill);
 
     let panel = row![left, container("").width(1).height(Fill).style(fill(line())), right];
-    container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+    framed(panel)
 }

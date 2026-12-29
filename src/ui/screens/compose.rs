@@ -1,5 +1,5 @@
 use crate::domain::internal;
-use crate::theme::colors::{TEAL, bg, muted, side};
+use crate::theme::colors::{amber, green, muted};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, space, text, text_editor, text_input};
@@ -12,17 +12,21 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let known = app.mail.iter().find(|m| m.company == app.to);
     let (note, color) = match known {
         Some(m) if m.verified && internal(&m.company, &app.mailbox) => (format!("{} · Internal", m.company), muted()),
-        Some(m) if m.verified => (format!("{} · Verified", m.company), TEAL),
-        Some(_) => ("Earlier mail from this address was unverified".to_string(), iced::color!(0xFBBF24)),
+        Some(m) if m.verified => (format!("{} · Verified", m.company), green()),
+        Some(_) => ("Earlier mail from this address was unverified".to_string(), amber()),
         None => (format!("From {}", app.mailbox), muted()),
     };
     let body = text_editor(&app.body).placeholder("Write your message").on_action(Message::Body).padding(16).height(Fill);
-    let status = if !app.send_note.is_empty() { app.send_note.as_str() } else if app.saved { "Draft saved for this session" } else { "" };
+    let status: Element<'_, Message> = if !app.send_note.is_empty() {
+        send_status(&app.send_note)
+    } else {
+        text(if app.saved { "Draft saved for this session" } else { "" }).size(12).color(muted()).into()
+    };
     let ready = !app.sending && app.to.contains('@') && !app.body.text().trim().is_empty();
     let footer = row![
         button(text("Discard").size(13)).padding([8, 14]).style(soft(false)).on_press(Message::Discard),
         space::horizontal(),
-        text(status).size(12).color(muted()),
+        status,
         button(text("Save draft").size(13)).padding([8, 14]).style(soft(false)).on_press(Message::SaveDraft),
         button(row![icon(SEND, iced::Color::WHITE), text("Send").size(13)].spacing(6)).padding([8, 14]).style(primary).on_press_maybe(ready.then_some(Message::SendNew)),
     ]
@@ -40,5 +44,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(12)
     .max_width(820);
-    container(container(container(content).center_x(Fill).padding(24)).style(boxed(bg(), 14.0)).height(Fill)).padding(8).style(fill(side())).into()
+    framed(container(content).center_x(Fill).padding(24))
 }

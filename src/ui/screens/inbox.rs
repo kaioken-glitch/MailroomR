@@ -1,5 +1,5 @@
 use crate::domain::{internal, person};
-use crate::theme::colors::{bg, ink, muted, side, TEAL};
+use crate::theme::colors::{amber, green, ink, muted, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message};
 use iced::widget::{button, column, container, row, scrollable, space, text};
@@ -39,13 +39,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for (i, m) in app.mail.iter().enumerate() {
             let dot = container(text(if m.unread { "•" } else { "" }).size(8).color(TEAL)).width(8);
             let color = match (m.verified, internal(&m.company, &app.mailbox)) {
-                (false, _) => iced::color!(0xFBBF24),
+                (false, _) => amber(),
                 (true, true) => muted(),
-                (true, false) => TEAL,
+                (true, false) => green(),
             };
+            // A different shape for each, not only a different colour.
+            let standing = if !m.verified { ALERT } else if internal(&m.company, &app.mailbox) { USER } else { CHECK };
             let head = row![
                 bold(person(&m.from)).size(13),
-                icon(TAG, color),
+                icon(standing, color),
                 space::horizontal(),
                 text(m.time.as_str()).size(12).color(muted())
             ]
@@ -78,5 +80,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     let panel = column![top, divider(), body].width(Fill);
-    container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+    framed(panel)
 }

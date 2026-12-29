@@ -1,5 +1,5 @@
 use crate::domain::{CHANNELS, EVENTS};
-use crate::theme::colors::{self, TEAL, bg, ink, line, muted, side, surface};
+use crate::theme::colors::{self, TEAL, amber, ink, line, muted, red, side, surface};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
 use iced::widget::{button, column, container, pick_list, row, scrollable, space, text, text_input, toggler};
@@ -46,8 +46,8 @@ fn items(app: &App) -> Vec<Item<'_>> {
     }
     all.extend([
         (2, CLOCK, "Quiet hours", "Pause alerts from 6 PM to 8 AM.", switch(app.quiet, Message::Quiet)),
-        (3, KEY, "Session", if signed { "Signed in with an emailed code." } else { "You are not signed in." }, if signed { act("Sign out", Message::SignOut) } else { act("Sign in", Message::Go(Screen::SignIn)) }),
-        (3, ALERT, "Encryption", "Not built yet. Use made-up data only.", text("Off").size(13).color(iced::color!(0xFBBF24)).into()),
+        (3, KEY, "Session", if signed { "Signed in with an emailed code." } else { "You are not signed in." }, if signed { button(text("Sign out").size(13).color(red())).padding([8, 16]).style(soft(false)).on_press(Message::SignOut).into() } else { act("Sign in", Message::Go(Screen::SignIn)) }),
+        (3, ALERT, "Encryption", "Not built yet. Use made-up data only.", text("Off").size(13).color(amber()).into()),
         (3, KEY, "Server", "Sign out to change it.", text(&app.server).size(13).color(muted()).into()),
         (4, USER, "Team members", "Invite people and set roles.", act("Open members", Message::Go(Screen::Members))),
         (5, CARD, "Plan", "Demo workspace. Billing is not set up.", text("Demo").size(13).color(muted()).into()),
@@ -88,5 +88,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     let rail = container(nav).width(200).height(Fill).padding(8).style(fill(side()));
     let main = row![rail, container("").width(1).height(Fill).style(fill(line())), scrollable(container(body).padding(32).center_x(Fill)).width(Fill).height(Fill)];
-    container(container(column![head, divider(), main]).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+    framed(column![head, divider(), main])
 }

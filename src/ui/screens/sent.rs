@@ -1,6 +1,6 @@
 //! Sent, Starred, Archive, Trash, All mail and label lists share this page.
 use crate::domain::{person, short_time};
-use crate::theme::colors::{ink, muted};
+use crate::theme::colors::{AMBER, RED, TEAL, ink, muted};
 use crate::ui::widgets::*;
 use crate::{Key, Message, App};
 use iced::widget::{button, column, container, mouse_area, row, scrollable, space, text};
@@ -27,27 +27,30 @@ fn heading<'a>(i: &Item<'a>) -> String {
     if i.key.0 { format!("To {name}") } else { name }
 }
 
-fn small<'a>(path: &str, on: bool, message: Message) -> Element<'a, Message> {
-    button(icon(path, if on { crate::theme::colors::TEAL } else { muted() })).padding(4).style(soft(false)).on_press(message).into()
+fn small<'a>(path: &str, color: iced::Color, message: Message) -> Element<'a, Message> {
+    button(icon(path, color)).padding(4).style(soft(false)).on_press(message).into()
 }
 
 fn line_of<'a>(app: &'a App, i: Item<'a>) -> Element<'a, Message> {
     let mark = app.marks.get(&i.key).copied().unwrap_or_default();
-    let tag = small(TAG, false, Message::Label(i.key));
+    let tag = small(TAG, muted(), Message::Label(i.key));
     let tag: Element<'_, Message> = match mark.label {
         0 => tag,
         n => button(icon(TAG, label_color(n as usize - 1))).padding(4).style(soft(false)).on_press(Message::Label(i.key)).into(),
     };
     let right: Element<'_, Message> = if app.hover == Some(i.key) {
         row![
-            small(STAR, mark.star, Message::Star(i.key)),
-            small(ARCHIVE, mark.archived, Message::Archive(i.key)),
-            small(TRASH, mark.trashed, Message::Trash(i.key)),
+            small(STAR, if mark.star { AMBER } else { muted() }, Message::Star(i.key)),
+            small(ARCHIVE, if mark.archived { TEAL } else { muted() }, Message::Archive(i.key)),
+            small(TRASH, RED, Message::Trash(i.key)),
         ]
         .spacing(12)
         .into()
     } else {
-        container(text(short_time(i.time)).size(12).color(muted())).padding([4, 0]).into()
+        let time = text(short_time(i.time)).size(12).color(muted());
+        // A set star stays in sight when the pointer is elsewhere.
+        let line = if mark.star { row![icon(STAR, AMBER), time] } else { row![time] };
+        container(line.spacing(8).align_y(Center)).padding([4, 0]).into()
     };
     let preview = i.body.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = column![
@@ -118,5 +121,5 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let foot = container(text("Point at a message to star, archive or delete it. Click its tag to label it.").size(13).color(muted()))
         .padding([0, 20])
         .center_y(52);
-    column![head, divider(), body, divider(), foot].width(Fill).into()
+    framed(column![head, divider(), body, divider(), foot].width(Fill))
 }

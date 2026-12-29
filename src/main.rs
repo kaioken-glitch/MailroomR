@@ -871,14 +871,7 @@ impl App {
         };
         let hidden = self.collapsed && matches!(self.screen, Screen::Support | Screen::Sent);
         let layout = if hidden { row![page] } else { row![ui::widgets::sidebar(self), page] };
-        // The list pages sit with the sidebar inside one inset panel.
-        let layout: Element<'_, Message> = if self.screen == Screen::Sent {
-            use ui::widgets::{boxed, fill};
-            let panel = iced::widget::container(layout).padding(1).style(boxed(theme::colors::bg(), 14.0)).clip(true);
-            iced::widget::container(panel).padding(16).style(fill(theme::colors::side())).into()
-        } else {
-            layout.into()
-        };
+        let layout: Element<'_, Message> = layout.into();
         if self.menu {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {

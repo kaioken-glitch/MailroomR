@@ -65,7 +65,7 @@ pub async fn receive(State(app): Shared, request: Request) -> (StatusCode, &'sta
     store_for(&app, &mail)
 }
 
-fn store_for(app: &App, mail: &Mail) -> (StatusCode, &'static str) {
+pub fn store_for(app: &App, mail: &Mail) -> (StatusCode, &'static str) {
     let db = app.db.lock().unwrap();
     for w in &app.config.workspaces {
         match store(&db, w, app.config.mail_from.as_deref(), mail) {

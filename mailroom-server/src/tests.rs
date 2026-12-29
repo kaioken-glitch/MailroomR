@@ -495,3 +495,28 @@ fn a_contract_is_stamped_delivered_and_its_record_cannot_change() {
     assert!(db.execute("UPDATE contract_audit SET actor='x'", params![]).is_err());
     assert!(db.execute("DELETE FROM contract_audit", params![]).is_err());
 }
+
+#[test]
+fn resend_signature_matches_the_published_example() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let secret = STANDARD.decode("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").unwrap();
+    let (id, time, body) = ("msg_p5jXN8AQM9LWM0D4loKWxJek", "1614265330", br#"{"test": 2432232314}"#);
+    let sig = "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE=";
+    assert!(resend::signed(&secret, id, time, body, sig, 1614265330));
+    assert!(!resend::signed(&secret, id, time, b"{}", sig, 1614265330));
+    assert!(!resend::signed(&secret, id, time, body, sig, 1614269999));
+}
+
+#[test]
+fn resend_mail_is_split_by_our_recipients() {
+    let email = serde_json::json!({
+        "id": "e1", "message_id": "<m@x>", "from": "jane@example.com",
+        "headers": { "from": "\"Jane Doe\" <jane@example.com>" },
+        "to": ["Ann <ann@mailroom.com.de>", "someone@else.com"], "cc": ["ann@mailroom.com.de"],
+        "subject": "Hi", "text": "code 1", "html": null
+    });
+    let copies = resend::copies(&email, &["mailroom.com.de".to_string()]);
+    assert_eq!(copies.len(), 1);
+    assert_eq!(copies[0].original_recipient, "ann@mailroom.com.de");
+    assert_eq!((copies[0].from_full.email.as_str(), copies[0].from_full.name.as_str()), ("jane@example.com", "Jane Doe"));
+}

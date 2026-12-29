@@ -8,6 +8,7 @@ mod google;
 mod inbound;
 mod mail;
 mod onboarding;
+mod resend;
 mod personal;
 mod team;
 #[cfg(test)]
@@ -36,6 +37,7 @@ struct App {
     google: Option<google::Google>,
     /// "user:password" the mail webhook must present.
     inbound: Option<String>,
+    resend: Option<resend::Resend>,
 }
 type Shared = State<Arc<App>>;
 type Fail = (StatusCode, &'static str);
@@ -534,7 +536,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let personal_mailer = mail::Mailer::personal_from_env(config.mail_from.clone())?;
     println!("Google sign-in: {}", if google.is_some() { "on" } else { "off" });
     let inbound = inbound::credentials()?;
-    println!("Inbound mail: {}", if inbound.is_some() { "on" } else { "off" });
+    let resend = resend::Resend::from_env()?;
+    println!("Inbound mail (Postmark): {}", if inbound.is_some() { "on" } else { "off" });
+    println!("Inbound mail (Resend): {}", if resend.is_some() { "on" } else { "off" });
     let url = std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL to the Postgres connection string")?;
     let db = open(&url)?;
     onboarding::setup(&db, &config)?;
@@ -553,6 +557,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/groups/:id/folders", get(team::get_items).post(team::post_item))
         .route("/groups/:id/folders/:item", axum::routing::delete(team::delete_item))
         .route("/webhooks/postmark/inbound", post(inbound::receive))
+        .route("/webhooks/resend/inbound", post(resend::receive))
         .route("/auth/code", post(code))
         .route("/auth/verify", post(verify))
         .route("/auth/google", get(google_id).post(google_sign_in))
@@ -563,7 +568,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/logout", post(logout))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound }));
+        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound, resend }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     let app = Router::new().fallback_service(app).layer(axum::middleware::map_request(route_company));

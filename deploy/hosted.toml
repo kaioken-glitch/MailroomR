@@ -10,5 +10,5 @@ slug = "mailroom"
 hosts = ["mailroomr.onrender.com"]
 name = "Mailroom"
 sign_in = "gmail"
-owners = ["satori@in.mailroom.com.de"]
+owners = ["lightningcyranus@gmail.com"]
 allow_free_mail = true

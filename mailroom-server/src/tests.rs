@@ -373,3 +373,33 @@ fn only_joined_colleagues_can_be_picked() {
     onboarding::remove(&db, w, "mate@gmail.com").unwrap();
     assert_eq!(chat::people(&db, w, &me).unwrap(), ["boss@gmail.com"]);
 }
+
+#[test]
+fn a_company_without_a_host_is_reached_by_name_beside_the_personal_inbox() {
+    let config = Config::parse(r#"
+[[workspace]]
+slug = "home"
+hosts = ["mail.example"]
+domain = "in.mail.example"
+owners = ["boss@in.mail.example"]
+personal = true
+
+[[workspace]]
+slug = "team"
+name = "Team"
+sign_in = "gmail"
+hosts = []
+owners = ["boss@gmail.com"]
+"#).unwrap();
+    let mut h = HeaderMap::new();
+    h.insert(HOST, "mail.example".parse().unwrap());
+    assert_eq!(workspace(&config, &h).unwrap().slug, "home");
+    h.insert(COMPANY, "team".parse().unwrap());
+    assert_eq!(workspace(&config, &h).unwrap().slug, "team");
+    // The personal workspace and unknown names can't be picked this way.
+    for bad in ["home", "other"] {
+        h.insert(COMPANY, bad.parse().unwrap());
+        assert!(workspace(&config, &h).is_err());
+    }
+    assert_eq!(config.address(&config.workspaces[1]), "https://mail.example/w/team");
+}

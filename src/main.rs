@@ -112,6 +112,7 @@ pub enum Message {
     Verified(Result<(String, api::Me), String>),
     Threads(String, Result<Vec<api::Thread>, String>),
     Server(String),
+    Company(String),
     Invites(String, Result<Vec<api::Invite>, String>),
     SignOut,
     SignedOut,
@@ -454,7 +455,7 @@ impl App {
             }
             Message::RequestCode => match api::check(&self.server) {
                 Ok(server) => {
-                    api::save(&server);
+                    api::save(api::base(&server));
                     self.server = server.clone();
                     self.note_auth = "Sending...".into();
                     return Task::perform(api::code(server, self.email.clone()), Message::CodeSent);
@@ -474,7 +475,7 @@ impl App {
             }
             Message::Google => match api::check(&self.server) {
                 Ok(server) => {
-                    api::save(&server);
+                    api::save(api::base(&server));
                     self.server = server.clone();
                     self.note_auth = "Finish signing in in your browser...".into();
                     return Task::perform(api::google(server), Message::Verified);
@@ -806,6 +807,7 @@ impl App {
             Message::More => self.more = !self.more,
             Message::Team => self.team_open = !self.team_open,
             Message::Server(v) => self.server = v,
+            Message::Company(v) => self.server = api::at(&self.server, &v),
             Message::SettingsSearch(v) => self.settings_search = v,
             Message::Workspace(v) => self.workspace = v,
             Message::Compact(v) => self.compact = v,

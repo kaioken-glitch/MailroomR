@@ -14,3 +14,11 @@ shared = ["support@in.mailroom.com.de"]
 personal=true
 allow_free_mail = true
 open_signup = true
+
+
+[[workspace]]
+slug = "testco"
+name = "Test Company"
+sign_in = "gmail"
+hosts = []
+owners = ["lightningcyranus@gmail.com"]

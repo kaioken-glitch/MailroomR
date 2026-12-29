@@ -161,6 +161,13 @@ impl Config {
 
     /// The address people type into the app for this workspace.
     pub fn address(&self, w: &Workspace) -> String {
+        // A company with no host of its own lives at /w/name on the first workspace that has one.
+        if w.hosts.is_empty() {
+            return match self.workspaces.iter().find(|o| !o.hosts.is_empty()) {
+                Some(other) => format!("{}/w/{}", self.address(other), w.slug),
+                None => String::new(),
+            };
+        }
         let host = w.hosts.first().map(String::as_str).unwrap_or_default();
         if ["127.0.0.1", "localhost"].contains(&host) {
             let port = self.bind.rsplit_once(':').map_or("8787", |(_, p)| p);

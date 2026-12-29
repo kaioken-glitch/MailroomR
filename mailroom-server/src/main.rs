@@ -155,7 +155,30 @@ fn broken(e: postgres::Error) -> Fail {
     (StatusCode::INTERNAL_SERVER_ERROR, "Server error")
 }
 
+/// Set only by `route_company`, from the address. Anything a client sends under this name is dropped.
+const COMPANY: &str = "x-mailroom-company";
+
+/// Turns `/w/name/path` into `/path` for the company workspace called `name`.
+async fn route_company(mut request: axum::extract::Request) -> axum::extract::Request {
+    request.headers_mut().remove(COMPANY);
+    let Some(rest) = request.uri().path().strip_prefix("/w/") else { return request };
+    let Some((name, path)) = rest.split_once('/') else { return request };
+    let target = match request.uri().query() {
+        Some(query) => format!("/{path}?{query}"),
+        None => format!("/{path}"),
+    };
+    let (Ok(name), Ok(uri)) = (name.parse::<axum::http::HeaderValue>(), target.parse()) else { return request };
+    request.headers_mut().insert(COMPANY, name);
+    *request.uri_mut() = uri;
+    request
+}
+
 fn workspace<'a>(config: &'a Config, h: &HeaderMap) -> Reply<&'a Workspace> {
+    if let Some(slug) = h.get(COMPANY) {
+        return config.workspaces.iter()
+            .find(|w| !w.personal && w.name.is_some() && slug.as_bytes() == w.slug.as_bytes())
+            .ok_or((StatusCode::NOT_FOUND, "No company workspace by that name"));
+    }
     h.get(HOST)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| config.by_host(v))
@@ -493,6 +516,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(Arc::new(App { config, db, mailer, google, inbound }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
+    let app = Router::new().fallback_service(app).layer(axum::middleware::map_request(route_company));
     axum::serve(listener, app).await?;
     Ok(())
 }

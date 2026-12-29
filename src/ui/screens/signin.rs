@@ -59,6 +59,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             card(
                 column![logo(100), heading("Sign in to Mailroom", "Pick up where your team left off."),
                     column![bold("Work email"), email].spacing(8),
+                    column![bold("Company workspace (optional)"), input("Leave empty for your personal inbox", crate::api::company(&app.server)).on_input(Message::Company)].spacing(8),
                     wide("Email me a code", ok.then_some(Message::RequestCode)),
                     or,
                     google(),

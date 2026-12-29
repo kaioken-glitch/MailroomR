@@ -57,6 +57,23 @@ pub struct Thread {
     pub verified: bool,
 }
 
+/// The server without any `/w/name` on the end.
+pub fn base(server: &str) -> &str {
+    server.split("/w/").next().unwrap_or(server)
+}
+
+/// The company part of an address; empty for the personal inbox.
+pub fn company(server: &str) -> &str {
+    server.split_once("/w/").map_or("", |(_, name)| name)
+}
+
+/// The address of a company workspace on the same server. An empty name means the personal inbox.
+pub fn at(server: &str, name: &str) -> String {
+    let name = name.trim().to_lowercase();
+    let base = base(server).trim_end_matches('/');
+    if name.is_empty() { base.to_string() } else { format!("{base}/w/{name}") }
+}
+
 /// Tidies a server address and refuses anything that would send codes in the clear.
 pub fn check(address: &str) -> Result<String, String> {
     let address = address.trim().trim_end_matches('/').to_lowercase();
@@ -65,6 +82,13 @@ pub fn check(address: &str) -> Result<String, String> {
         (_, Some(h)) => (false, h),
         _ => return Err("Server address must start with https://".into()),
     };
+    let (host, name) = match host.split_once("/w/") {
+        Some((host, name)) => (host, Some(name)),
+        None => (host, None),
+    };
+    if name.is_some_and(|n| n.is_empty() || !n.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')) {
+        return Err("A company name here is letters, numbers and dashes".into());
+    }
     if host.is_empty() || host.contains(['/', '@', '?', '#', ' ']) {
         return Err("Enter just the server, like https://acme.example.com".into());
     }
@@ -404,10 +428,10 @@ mod tests {
 
     #[test]
     fn only_https_leaves_this_machine() {
-        for ok in ["https://acme.example.com/", "http://127.0.0.1:8787", "http://localhost", "https://10.0.0.5:8443"] {
+        for ok in ["https://acme.example.com/", "http://127.0.0.1:8787", "http://localhost", "https://10.0.0.5:8443", "https://a.com/w/team-1"] {
             assert!(super::check(ok).is_ok(), "{ok}");
         }
-        for bad in ["http://10.0.0.5:8787", "http://localhost.evil.com", "http://127.0.0.1@evil.com", "acme.example.com", "https://a.com/x"] {
+        for bad in ["http://10.0.0.5:8787", "http://localhost.evil.com", "http://127.0.0.1@evil.com", "acme.example.com", "https://a.com/x", "https://a.com/w/", "https://a.com/w/a/b"] {
             assert!(super::check(bad).is_err(), "{bad}");
         }
     }

@@ -12,3 +12,5 @@ dist/
 
 *.bak
 *.damaged
+
+local/

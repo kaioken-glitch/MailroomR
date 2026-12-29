@@ -24,6 +24,8 @@ pub struct Me {
     pub role: String,
     /// Invited but the policy is not accepted yet.
     pub pending: bool,
+    /// False where the server can't send mail for this workspace.
+    pub mail: bool,
 }
 #[derive(Debug, Clone)]
 pub struct Invitation {
@@ -149,7 +151,7 @@ pub async fn verify(server: String, email: String, code: String) -> Result<(Stri
 
 fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
     let me = json(read(request("GET", server, "/me", Some(&token)).call())?)?;
-    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role"), pending: me["pending"].as_bool().unwrap_or(false) }))
+    Ok((token, Me { email: text(&me, "email"), mailbox: text(&me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(&me, "workspace"), role: text(&me, "role"), pending: me["pending"].as_bool().unwrap_or(false), mail: me["mail"].as_bool().unwrap_or(true) }))
 }
 
 /// Opens Google in the browser and waits, off the UI threads, for it to come back.
@@ -290,6 +292,12 @@ pub async fn groups(server: String, token: String) -> Result<Vec<Group>, String>
             posts: items(&g["posts"]).iter().map(|p| Post { sender: text(p, "sender"), body: text(p, "body"), time: text(p, "time") }).collect(),
         })
         .collect())
+}
+
+/// Who can be picked for a new chat.
+pub async fn people(server: String, token: String) -> Result<Vec<String>, String> {
+    let all = json(read(request("GET", &server, "/people", Some(&token)).call())?)?;
+    Ok(all.as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default())
 }
 
 pub async fn create_group(server: String, token: String, name: String, members: Vec<String>, broadcast: bool) -> Result<i64, String> {

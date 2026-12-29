@@ -33,6 +33,9 @@ pub struct Account {
     reply: String,
     pub outbox: Vec<api::Thread>,
     chat: crate::chat::State,
+    sent_open: Option<crate::Key>,
+    marks: std::collections::HashMap<crate::Key, crate::Mark>,
+    mail_on: bool,
     pending: Vec<api::Invite>,
     joining: Option<crate::ui::screens::onboarding::Join>,
 }
@@ -114,6 +117,9 @@ impl App {
         swap(&mut self.body, &mut a.body);
         swap(&mut self.reply, &mut a.reply);
         swap(&mut self.outbox, &mut a.outbox);
+        swap(&mut self.sent_open, &mut a.sent_open);
+        swap(&mut self.marks, &mut a.marks);
+        swap(&mut self.mail_on, &mut a.mail_on);
         swap(&mut self.pending, &mut a.pending);
         swap(&mut self.chat, &mut a.chat);
         swap(&mut self.joining, &mut a.joining);
@@ -180,12 +186,15 @@ mod tests {
         app.mailbox = "a@x.de".into();
         app.reply = "from a".into();
         app.resolved = vec![1];
+        app.sent_open = Some((true, 7));
+        app.mail_on = false;
         app.add_account();
         assert!(app.token.is_none() && app.reply.is_empty() && app.resolved.is_empty());
         app.token = Some("b".into());
         app.mailbox = "b@x.de".into();
         let _ = app.switch_to(0);
         assert_eq!((app.mailbox.as_str(), app.reply.as_str(), app.resolved.len()), ("a@x.de", "from a", 1));
+        assert_eq!((app.sent_open, app.mail_on), (Some((true, 7)), false));
         assert_eq!(app.accounts.len(), 1);
         assert_eq!(app.accounts[0].mailbox, "b@x.de");
     }

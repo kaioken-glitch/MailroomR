@@ -1,11 +1,12 @@
 //! Chat page: direct chats, groups, broadcast groups and call links.
 use crate::api;
 use crate::team::{self, Team, STATUSES};
-use crate::theme::colors::{bg, ink, line, muted, side, TEAL};
+use crate::theme::colors::{ink, muted, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
 use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
 use iced::{Center, Element, Fill, Task};
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 const CALL_BASE: &str = "https://meet.jit.si/mailroom-";
@@ -19,6 +20,9 @@ pub struct State {
     creating: bool,
     name: String,
     members: String,
+    /// Everyone in the workspace who can be picked, and who is picked.
+    people: Vec<String>,
+    picked: BTreeSet<String>,
     broadcast: bool,
     busy: bool,
     note: String,
@@ -39,6 +43,8 @@ pub enum Msg {
     Name(String),
     Members(String),
     Broadcast(bool),
+    People(String, Result<Vec<String>, String>),
+    Pick(String, bool),
     Create,
     Created(String, Result<i64, String>),
     Call(bool),
@@ -250,13 +256,30 @@ impl App {
             Msg::New => {
                 self.chat.creating = !self.chat.creating;
                 self.chat.note.clear();
+                if let (true, Some(token)) = (self.chat.creating, self.token.clone()) {
+                    let key = token.clone();
+                    return Task::perform(api::people(self.server.clone(), token), move |r| Message::Chat(Msg::People(key.clone(), r)));
+                }
+            }
+            // Without a list, typing addresses still works.
+            Msg::People(key, result) if mine(&key) => self.chat.people = result.unwrap_or_default(),
+            Msg::Pick(address, on) => {
+                if on {
+                    self.chat.picked.insert(address);
+                } else {
+                    self.chat.picked.remove(&address);
+                }
             }
             Msg::Name(v) => self.chat.name = v,
             Msg::Members(v) => self.chat.members = v,
             Msg::Broadcast(v) => self.chat.broadcast = v,
             Msg::Create => {
                 let Some(token) = self.token.clone() else { return Task::none() };
-                let members: Vec<String> = self.chat.members.split([',', ' ', ';']).filter(|s| !s.is_empty()).map(str::to_string).collect();
+                let typed = self.chat.members.split([',', ' ', ';']).filter(|s| !s.is_empty()).map(str::to_string);
+                let members: Vec<String> = self.chat.picked.iter().cloned().chain(typed).collect();
+                if members.is_empty() {
+                    self.chat.note = "Pick or type at least one person.".into();
+                }
                 if self.chat.busy || members.is_empty() {
                     return Task::none();
                 }
@@ -277,7 +300,7 @@ impl App {
                     Err(e) => self.chat.note = e,
                 }
             }
-            Msg::Loaded(..) | Msg::Posted(..) | Msg::Created(..) => {}
+            Msg::Loaded(..) | Msg::Posted(..) | Msg::Created(..) | Msg::People(..) => {}
         }
         Task::none()
     }
@@ -315,24 +338,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 .on_press(Message::Chat(Msg::Open(g.id))),
         );
     }
-    let left = column![new, scrollable(list).height(Fill)].spacing(8).padding(8).width(312);
+    let list: Element<'_, Message> = if chat.groups.is_empty() {
+        container(text("No chats yet").size(13).color(muted())).center(Fill).into()
+    } else {
+        scrollable(list).height(Fill).into()
+    };
+    let left = column![new, list].spacing(8).padding(8);
 
     let right: Element<'_, Message> = if chat.creating {
-        let field = |hint, value, on: fn(String) -> Msg| text_input(hint, value).on_input(move |v| Message::Chat(on(v))).padding(10).style(crate::ui::widgets::field);
-        column![
-            bold("New chat or group").size(20),
-            text("Enter Mailroom addresses, separated by commas. One person makes a direct chat.").size(13).color(muted()),
-            field("name@example.com, other@example.com", &chat.members, Msg::Members),
-            field("Group name (needed for groups)", &chat.name, Msg::Name),
-            checkbox(chat.broadcast).label("Broadcast group: only I can post").on_toggle(|v| Message::Chat(Msg::Broadcast(v))),
-            button(text("Create").size(13)).padding([8, 18]).style(primary).on_press(Message::Chat(Msg::Create)),
-            text(&chat.note).size(13).color(muted()),
-        ]
-        .spacing(14)
-        .padding(32)
-        .max_width(640)
-        .width(Fill)
-        .into()
+        container(reading(new_chat(app))).center(Fill).into()
     } else if let Some(g) = chat.groups.iter().find(|g| Some(g.id) == chat.open) {
         let can_post = !g.broadcast || g.admin;
         let call = |label, video| {
@@ -396,8 +410,52 @@ pub fn view(app: &App) -> Element<'_, Message> {
         container(text(hint).color(muted())).center(Fill).into()
     };
 
-    let panel = row![left, container("").width(1).height(Fill).style(fill(line())), right];
-    container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+    two_pane(left, right)
+}
+
+fn new_chat(app: &App) -> Element<'_, Message> {
+    let chat = &app.chat;
+    let input = |hint, value, on: fn(String) -> Msg| {
+        text_input(hint, value)
+            .on_input(move |v| Message::Chat(on(v)))
+            .on_submit(Message::Chat(Msg::Create))
+            .padding(10)
+            .style(field)
+    };
+    let mut to = column![bold("People").size(13)].spacing(8);
+    let others: Vec<&String> = chat.people.iter().filter(|p| **p != app.mailbox).collect();
+    if !others.is_empty() {
+        let mut picks = column![].spacing(8);
+        for p in others {
+            picks = picks.push(
+                checkbox(chat.picked.contains(p))
+                    .label(format!("{}  ({p})", crate::domain::person(p)))
+                    .on_toggle(move |on| Message::Chat(Msg::Pick(p.clone(), on))),
+            );
+        }
+        // A long roster scrolls inside the form.
+        to = to.push(container(scrollable(picks.width(Fill))).max_height(168));
+    }
+    to = to
+        .push(input("name@example.com, other@example.com", &chat.members, Msg::Members))
+        .push(text("Type any other addresses, separated by commas. One person makes a direct chat.").size(12).color(muted()));
+
+    let mut form = column![
+        bold("New chat or group").size(20),
+        to,
+        column![bold("Group name").size(13), input("Needed for three or more people", &chat.name, Msg::Name)].spacing(8),
+        column![
+            checkbox(chat.broadcast).label("Broadcast group").on_toggle(|v| Message::Chat(Msg::Broadcast(v))),
+            text("Everyone can read it, but only you can post.").size(12).color(muted()),
+        ]
+        .spacing(8),
+        button(text("Create").size(13)).padding([8, 18]).style(primary).on_press(Message::Chat(Msg::Create)),
+    ]
+    .spacing(24);
+    if !chat.note.is_empty() {
+        form = form.push(text(&chat.note).size(13).color(muted()));
+    }
+    form.into()
 }
 
 #[cfg(test)]

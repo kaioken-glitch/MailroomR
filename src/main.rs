@@ -38,6 +38,19 @@ fn main() -> iced::Result {
         .run()
 }
 
+/// (sent by me, ID): sent and received mail are numbered separately.
+pub type Key = (bool, i64);
+
+/// Marks on a message, kept on this PC until the app closes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Mark {
+    pub star: bool,
+    pub archived: bool,
+    pub trashed: bool,
+    /// 0 is none, otherwise the label's place in `LABELS` plus one.
+    pub label: u8,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Screen {
     SignIn,
@@ -123,6 +136,15 @@ pub enum Message {
     Accept,
     Accepted(String, Result<(), String>),
     Joined,
+    OpenItem(Option<Key>),
+    List(&'static str),
+    Hover(Option<Key>),
+    Star(Key),
+    Archive(Key),
+    Trash(Key),
+    Label(Key),
+    More,
+    Team,
 }
 
 pub struct App {
@@ -141,6 +163,15 @@ pub struct App {
     pub sending: bool,
     pub send_note: String,
     pub outbox: Vec<api::Thread>,
+    /// The sent message picked on the Sent screen.
+    pub sent_open: Option<Key>,
+    pub list: &'static str,
+    pub hover: Option<Key>,
+    pub marks: std::collections::HashMap<Key, Mark>,
+    pub more: bool,
+    pub team_open: bool,
+    /// Off where the workspace can't send mail.
+    pub mail_on: bool,
     /// When the account menu opened, and how far the address has scrolled since.
     pub menu_since: Option<std::time::Instant>,
     pub scroll: usize,
@@ -221,6 +252,13 @@ impl App {
             sending: false,
             send_note: String::new(),
             outbox: Vec::new(),
+            sent_open: None,
+            list: "Sent",
+            hover: None,
+            marks: Default::default(),
+            more: false,
+            team_open: false,
+            mail_on: true,
             menu_since: None,
             scroll: 0,
             copied: false,
@@ -266,6 +304,9 @@ impl App {
         (0..self.mail.len())
             .filter(|&i| {
                 let id = self.mail[i].id;
+                if self.marks.get(&(false, id)).is_some_and(|m| m.archived || m.trashed) {
+                    return false;
+                }
                 match folder {
                     "Assigned to me" => self.mine.contains(&id),
                     "Snoozed" => self.snoozed.contains(&id),
@@ -275,6 +316,21 @@ impl App {
                 }
             })
             .collect()
+    }
+
+    /// Whether a message belongs in one of the list pages.
+    pub fn listed(&self, list: &str, key: Key) -> bool {
+        let m = self.marks.get(&key).copied().unwrap_or_default();
+        if list == "Trash" || m.trashed {
+            return list == "Trash" && m.trashed;
+        }
+        match list {
+            "Sent" => key.0 && !m.archived,
+            "Starred" => m.star,
+            "Archive" => m.archived,
+            "All mail" => true,
+            _ => m.label > 0 && ui::widgets::LABELS.get(m.label as usize - 1) == Some(&list),
+        }
     }
 
     /// The ID of the open message.
@@ -365,7 +421,7 @@ impl App {
             Message::Chat(msg) => return self.chat_update(msg),
             Message::Go(Screen::Chat) => return self.open_chat(),
             Message::Go(Screen::Sent) => {
-                self.screen = Screen::Sent;
+                self.update(Message::List("Sent"));
                 if let Some(t) = self.token.clone() {
                     let key = t.clone();
                     return Task::perform(api::sent(self.server.clone(), t), move |r| Message::Outbox(key.clone(), r));
@@ -438,6 +494,10 @@ impl App {
                 self.my_role = me.role;
                 self.mailbox = me.mailbox;
                 self.personal = me.personal;
+                self.mail_on = me.mail;
+                self.sent_open = None;
+                self.marks.clear();
+                self.list = "Sent";
                 self.outbox.clear();
                 self.send_note.clear();
                 self.sending = false;
@@ -728,6 +788,23 @@ impl App {
             | Message::CopyAddress
             | Message::Delivered(..)
             | Message::Outbox(..) => {}
+            Message::OpenItem(k) => self.sent_open = k,
+            Message::List(name) => {
+                self.list = name;
+                self.sent_open = None;
+                self.hover = None;
+                self.screen = Screen::Sent;
+            }
+            Message::Hover(k) => self.hover = k,
+            Message::Star(k) => self.marks.entry(k).or_default().star ^= true,
+            Message::Archive(k) => self.marks.entry(k).or_default().archived ^= true,
+            Message::Trash(k) => self.marks.entry(k).or_default().trashed ^= true,
+            Message::Label(k) => {
+                let m = self.marks.entry(k).or_default();
+                m.label = (m.label + 1) % (ui::widgets::LABELS.len() as u8 + 1);
+            }
+            Message::More => self.more = !self.more,
+            Message::Team => self.team_open = !self.team_open,
             Message::Server(v) => self.server = v,
             Message::SettingsSearch(v) => self.settings_search = v,
             Message::Workspace(v) => self.workspace = v,
@@ -792,15 +869,20 @@ impl App {
             Screen::Chat => chat::view(self),
             Screen::Settings => settings::view(self),
         };
-        let layout = if self.collapsed && self.screen == Screen::Support {
-            row![page]
+        let hidden = self.collapsed && matches!(self.screen, Screen::Support | Screen::Sent);
+        let layout = if hidden { row![page] } else { row![ui::widgets::sidebar(self), page] };
+        // The list pages sit with the sidebar inside one inset panel.
+        let layout: Element<'_, Message> = if self.screen == Screen::Sent {
+            use ui::widgets::{boxed, fill};
+            let panel = iced::widget::container(layout).padding(1).style(boxed(theme::colors::bg(), 14.0)).clip(true);
+            iced::widget::container(panel).padding(16).style(fill(theme::colors::side())).into()
         } else {
-            row![ui::widgets::sidebar(self), page]
+            layout.into()
         };
         if self.menu {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {
-            layout.into()
+            layout
         }
     }
 

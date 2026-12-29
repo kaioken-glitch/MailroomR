@@ -1,6 +1,6 @@
 pub mod menu;
 use std::sync::LazyLock;
-use crate::theme::colors::{self, TEAL, ink, line, muted, side, surface, tint};
+use crate::theme::colors::{self, TEAL, bg, ink, line, muted, side, surface, tint};
 use crate::theme::spacing::{BODY, TITLE};
 use crate::{App, Message, Screen};
 use iced::widget::{button, column, container, image, row, space, svg, text, text_input};
@@ -67,11 +67,31 @@ pub const ALERT: &str = "M4 4h16v16H4zM12 8v5M12 16h.01";
 /// Rounded row or button: tinted when selected or hovered.
 pub fn item(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| button::Style {
-        background: (active || status == button::Status::Hovered).then_some(tint().into()),
+        // Hover is much fainter than selected, so the two can't be mistaken.
+        background: match status {
+            _ if active => Some(tint().into()),
+            button::Status::Hovered => Some(Color { a: 0.35, ..tint() }.into()),
+            _ => None,
+        },
         text_color: if active { TEAL } else { ink() },
         border: round(10.0, Color::TRANSPARENT),
         ..Default::default()
     }
+}
+
+/// List drawer, divider, body: the shell Chat and Sent share.
+pub fn two_pane<'a>(drawer: impl Into<Element<'a, Message>>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let panel = row![
+        container(drawer).width(312).height(Fill),
+        container("").width(1).height(Fill).style(fill(line())),
+        container(body).width(Fill).height(Fill),
+    ];
+    container(container(panel).style(boxed(bg(), 14.0)).clip(true)).padding(8).style(fill(side())).into()
+}
+
+/// A page in the body: 48 px padding, at most 640 px wide, scrolling when the window is short.
+pub fn reading<'a>(content: impl Into<Element<'a, Message>>) -> iced::widget::Scrollable<'a, Message> {
+    iced::widget::scrollable(container(container(content).max_width(640)).center_x(Fill).padding(48))
 }
 
 pub fn boxed(background: Color, radius: f32) -> impl Fn(&Theme) -> container::Style {
@@ -193,60 +213,97 @@ pub fn bubble<'a>(mine: bool, who: String, address: Option<&'a str>, time: &'a s
     if mine { line.align_right(iced::Fill).into() } else { line.into() }
 }
 
-pub fn sidebar(app: &App) -> Element<'_, Message> {
-    let row_of = |path: &str, label: &'static str, count: usize, screen: Option<Screen>| {
-        let active = match screen {
-            Some(Screen::Support) | None => app.screen == Screen::Support && app.folder == label,
-            _ => screen == Some(app.screen),
-        };
-        let color = if active { TEAL } else { muted() };
-        let badge = if count > 0 && app.counts { count.to_string() } else { String::new() };
-        button(row![icon(path, color), text(label).size(13), space::horizontal(), text(badge).size(12).color(color)].spacing(10).align_y(Center))
-            .width(Fill).padding([6, 8]).style(item(active)).on_press(match screen {
-                Some(Screen::Support) | None => Message::Folder(label),
-                Some(s) => Message::Go(s),
-            })
-    };
-    let heading = |label| container(row![text(label).size(12).color(muted()), icon(DOWN, muted())].spacing(4).align_y(Center)).padding(iced::padding::all(8).top(16));
-    let brand = container(row![logo(120), space::horizontal()].align_y(Center)).padding([4, 8]);
-    // A personal mailbox has no team, so it gets the short list.
-    let nav = if app.personal {
-        column![
-            row_of(SEND, "Compose", 0, Some(Screen::Compose)),
-            row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
-            row_of(MAIL, "Sent", 0, Some(Screen::Sent)),
-            row_of(USER, "Chat & groups", 0, Some(Screen::Chat)),
-            row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
-            row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
-        ]
-    } else {
-        column![
-            row_of(INBOX, "Inbox", app.in_folder("Inbox").len(), Some(Screen::Support)),
-            row_of(MINE, "Assigned to me", app.in_folder("Assigned to me").len(), None),
-            row_of(DASHED, "Unassigned", app.in_folder("Unassigned").len(), None),
-            row_of(CLOCK, "Snoozed", app.in_folder("Snoozed").len(), None),
-            row_of(CHECK, "Resolved", app.in_folder("Resolved").len(), None),
-            heading("Team"),
-            row_of(MAIL, "Mail", 0, Some(Screen::Inbox)),
-            row_of(SEND, "Compose", 0, Some(Screen::Compose)),
-            row_of(CHECK, "Sent", 0, Some(Screen::Sent)),
-            row_of(USER, "Chat & groups", 0, Some(Screen::Chat)),
-            row_of(USER, "Members", app.pending.len(), Some(Screen::Members)),
-        ]
-    }
-    .spacing(2);
-    let waiting: usize = app.accounts.iter().map(|a| a.unread()).sum();
-    let line = if waiting > 0 {
-        text(format!("{waiting} new in other accounts")).size(12).color(TEAL)
-    } else {
-        text(menu::STATUSES[app.status]).size(12).color(muted())
-    };
-    let who = column![bold(app.display_name()).size(13), line];
-    let me = button(row![menu::face(app.display_name(), app.status, 32), who, space::horizontal(), icon(UP, muted())].spacing(10).align_y(Center))
-        .width(Fill).padding(8).style(item(app.menu)).on_press(Message::Menu);
+pub const STAR: &str = "M12 4l2.4 5 5.6.7-4 3.9 1 5.4-5-2.7-5 2.7 1-5.4-4-3.9 5.6-.7z";
+pub const ARCHIVE: &str = "M4 5h16v4H4zM5 9v10h14V9M10 13h4";
+pub const TRASH: &str = "M4 7h16M10 7V4h4v3M6 7l1 13h10l1-13";
+pub const FILE: &str = "M6 3h8l4 4v14H6zM9 12h6M9 16h6";
+pub const PEN: &str = "M4 20l1-4L16 5l3 3L8 19zM13 20h7";
 
-    container(column![brand, iced::widget::scrollable(nav).height(Fill), me].spacing(8))
-        .padding(8).width(224).height(Fill).style(fill(side())).into()
+pub const LABELS: [&str; 4] = ["Design review", "Launch", "Research", "Hiring"];
+
+pub fn label_color(i: usize) -> Color {
+    [iced::color!(0xA78BFA), iced::color!(0x4ADE80), iced::color!(0x60A5FA), iced::color!(0xFBBF24)][i % 4]
+}
+
+pub fn sidebar(app: &App) -> Element<'_, Message> {
+    let entry = |path: &str, color: Option<Color>, label: &'static str, count: usize, active: bool, message: Message| {
+        let color = color.unwrap_or(if active { TEAL } else { muted() });
+        let badge = if count > 0 && app.counts { count.to_string() } else { String::new() };
+        button(row![icon(path, color), text(label).size(13), space::horizontal(), text(badge).size(12).color(muted())].spacing(9).align_y(Center))
+            .width(Fill)
+            .height(33)
+            .padding([8, 12])
+            .style(item(active))
+            .on_press(message)
+    };
+    let section = |label: &'static str, open: bool, message: Option<Message>| {
+        button(row![text(label).size(13).color(muted()), icon(if open { DOWN } else { "M9 6l6 6-6 6" }, muted())].spacing(4).align_y(Center))
+            .padding(iced::padding::all(6).left(12).top(14))
+            .style(|_, _| button::Style::default())
+            .on_press_maybe(message)
+    };
+    let listing = |name| app.screen == Screen::Sent && app.list == name;
+    let folder = |name| app.screen == Screen::Support && app.folder == name;
+    let keys = || app.outbox.iter().map(|m| (true, m.id)).chain(app.mail.iter().map(|m| (false, m.id)));
+    let count = |name: &str| keys().filter(|&k| app.listed(name, k)).count();
+    let list = |path, name: &'static str, n| entry(path, None, name, n, listing(name), Message::List(name));
+    let support = |path, name: &'static str| entry(path, None, name, app.in_folder(name).len(), folder(name), Message::Folder(name));
+    let drafted = !(app.to.is_empty() && app.subject.is_empty() && app.body.text().trim().is_empty());
+
+    let mut nav = column![].spacing(0);
+    if app.mail_on {
+        let compose = row![icon(PEN, Color::WHITE), bold("Compose").size(14)].spacing(9).align_y(Center);
+        nav = nav.push(button(compose).width(Fill).padding([8, 14]).style(primary).on_press(Message::Go(Screen::Compose)));
+        nav = nav.push(space().height(8));
+    }
+    nav = nav.push(support(INBOX, "Inbox"));
+    nav = nav.push(list(STAR, "Starred", count("Starred")));
+    nav = nav.push(support(CLOCK, "Snoozed"));
+    if app.mail_on {
+        nav = nav.push(entry(SEND, None, "Sent", 0, listing("Sent"), Message::Go(Screen::Sent)));
+        nav = nav.push(entry(FILE, None, "Drafts", drafted as usize, app.screen == Screen::Compose, Message::Go(Screen::Compose)));
+    }
+    nav = nav.push(list(ARCHIVE, "Archive", count("Archive")));
+
+    nav = nav.push(section("Labels", true, None));
+    for (i, name) in LABELS.into_iter().enumerate() {
+        nav = nav.push(entry(TAG, Some(label_color(i)), name, count(name), listing(name), Message::List(name)));
+    }
+
+    nav = nav.push(section("Team", app.team_open, Some(Message::Team)));
+    if app.team_open {
+        nav = nav.push(entry(USER, None, "Chat & groups", 0, app.screen == Screen::Chat, Message::Go(Screen::Chat)));
+        if !app.personal {
+            nav = nav.push(support(MINE, "Assigned to me"));
+            nav = nav.push(support(DASHED, "Unassigned"));
+            nav = nav.push(support(CHECK, "Resolved"));
+            if app.mail_on {
+                nav = nav.push(entry(MAIL, None, "Mail", 0, app.screen == Screen::Inbox, Message::Go(Screen::Inbox)));
+            }
+            nav = nav.push(entry(USER, None, "Members", app.pending.len(), app.screen == Screen::Members, Message::Go(Screen::Members)));
+        }
+    }
+
+    nav = nav.push(section("More", app.more, Some(Message::More)));
+    if app.more {
+        nav = nav.push(list(MAIL, "All mail", 0));
+        nav = nav.push(list(TRASH, "Trash", count("Trash")));
+    }
+
+    let name = crate::domain::person(&app.mailbox);
+    let who = column![bold(name).size(13), text(app.mailbox.as_str()).size(12).color(muted()).wrapping(text::Wrapping::None)];
+    let me = button(row![menu::face(app.display_name(), app.status, 28), container(who).width(Fill).clip(true)].spacing(10).align_y(Center))
+        .width(Fill)
+        .padding(8)
+        .style(item(app.menu))
+        .on_press(Message::Menu);
+
+    container(column![iced::widget::scrollable(nav).height(Fill), divider(), me].spacing(8))
+        .padding(12)
+        .width(240)
+        .height(Fill)
+        .style(fill(side()))
+        .into()
 }
 
 /// Every screen: title, then content, with the same outer padding.

@@ -63,6 +63,28 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, new: NewGroup) -> Reply<i
     Ok(id)
 }
 
+/// Colleagues who have joined, for picking chat members. A personal workspace keeps its
+/// accounts private from each other, so it lists nobody.
+pub fn people(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<String>> {
+    insider(w, me)?;
+    if w.personal {
+        return Ok(Vec::new());
+    }
+    db.query(
+        "SELECT email FROM memberships WHERE company=$1 AND status='active' ORDER BY email",
+        params![w.slug],
+        |r| r.get(0),
+    )
+    .map_err(broken)
+}
+
+pub async fn get_people(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<String>>> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    people(&db, w, &me).map(Json)
+}
+
 /// Every group the person belongs to, newest activity first.
 pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Group>> {
     insider(w, me)?;

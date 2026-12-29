@@ -49,7 +49,7 @@ struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
 struct Health { ok: bool, service: &'static str }
 #[derive(Serialize)]
-struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool }
+struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool, mail: bool }
 #[derive(Serialize)]
 struct Invite { email: String, role: String, external: bool }
 #[derive(Serialize)]
@@ -311,7 +311,7 @@ fn identify(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
     let external = !w.is_company(&email);
     let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
     let pending = onboarding::pending(db, w, &email)?;
-    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending })
+    Ok(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: !w.gmail() })
 }
 
 async fn me(State(app): Shared, h: HeaderMap) -> Reply<Json<Me>> {
@@ -472,6 +472,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/threads", get(threads))
         .route("/send", post(personal::send))
         .route("/sent", get(personal::sent))
+        .route("/people", get(chat::get_people))
         .route("/groups", get(chat::get_groups).post(chat::post_group))
         .route("/groups/:id/messages", post(chat::post_message))
         .route("/groups/:id/presence", post(team::post_presence))

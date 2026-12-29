@@ -912,7 +912,7 @@ impl App {
                 if a.is_edit() {
                     self.saved = false;
                 }
-                self.body.perform(a);
+                markup::type_into(&mut self.body, a);
             }
             Message::SaveDraft => self.saved = true,
             Message::InviteEmail(v) => self.invite = v,

@@ -162,7 +162,7 @@ impl App {
                 return self.live();
             }
             Msg::Draft(action) => {
-                self.chat.draft.perform(action);
+                crate::markup::type_into(&mut self.chat.draft, action);
                 self.chat.typed = Some(Instant::now());
             }
             Msg::Join => {

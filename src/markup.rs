@@ -3,7 +3,7 @@
 use crate::theme::colors::muted;
 use crate::ui::widgets::bold;
 use crate::Message;
-use iced::widget::{column, rich_text, row, space, span, text};
+use iced::widget::{column, rich_text, row, space, span, text, text_editor};
 use iced::{font, Element, Font};
 
 #[derive(Debug, PartialEq)]
@@ -50,6 +50,42 @@ fn styled<'a>(line: &'a str) -> Element<'a, Message> {
     rich_text(spans).size(14).into()
 }
 
+/// What the line after a list item starts with, and how long the item's own marker is.
+fn next_marker(line: &str) -> Option<(usize, String)> {
+    for mark in ["- ", "* "] {
+        if line.starts_with(mark) {
+            return Some((mark.len(), mark.to_string()));
+        }
+    }
+    let (number, _) = line.split_once(". ")?;
+    if number.is_empty() || number.len() > 3 || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((number.len() + 2, format!("{}. ", number.parse::<u16>().ok()? + 1)))
+}
+
+/// Applies a keystroke to a message being written. Enter carries a list on to the next line,
+/// and Enter on an empty item ends the list.
+pub fn type_into(content: &mut text_editor::Content, action: text_editor::Action) {
+    use text_editor::{Action, Edit};
+    let cursor = content.cursor();
+    let list = match (&action, cursor.selection) {
+        (Action::Edit(Edit::Enter), None) => content.line(cursor.position.line).and_then(|line| {
+            let (length, marker) = next_marker(&line.text)?;
+            (cursor.position.column >= length).then(|| (line.text.len() == length, length, marker))
+        }),
+        _ => None,
+    };
+    match list {
+        Some((true, length, _)) => (0..length).for_each(|_| content.perform(Action::Edit(Edit::Backspace))),
+        Some((false, _, marker)) => {
+            content.perform(action);
+            marker.chars().for_each(|c| content.perform(Action::Edit(Edit::Insert(c))));
+        }
+        None => content.perform(action),
+    }
+}
+
 pub fn view(body: &str) -> Element<'_, Message> {
     let mut out = column![].spacing(2);
     // `lines` takes both \n and \r\n.
@@ -68,6 +104,17 @@ pub fn view(body: &str) -> Element<'_, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn enter_continues_a_list_and_an_empty_item_ends_it() {
+        use text_editor::{Action, Content, Edit, Motion};
+        let mut c = Content::with_text("1. one");
+        c.perform(Action::Move(Motion::DocumentEnd));
+        type_into(&mut c, Action::Edit(Edit::Enter));
+        assert_eq!(c.text().trim_end(), "1. one\n2.");
+        type_into(&mut c, Action::Edit(Edit::Enter));
+        assert_eq!(c.text().trim_end(), "1. one");
+    }
 
     #[test]
     fn markdown_subset_keeps_lines_and_leaves_html_alone() {

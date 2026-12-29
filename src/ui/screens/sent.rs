@@ -111,7 +111,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 bold(i.subject).size(20),
                 row![text(heading(i)).size(13).color(muted()), space::horizontal(), text(short_time(i.time)).size(12).color(muted())],
                 divider(),
-                text(i.body).size(14),
+                crate::markup::view(i.body),
                 attachment(app, i.contract),
             ]
             .spacing(16),

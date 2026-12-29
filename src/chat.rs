@@ -4,7 +4,7 @@ use crate::team::{self, Team, STATUSES};
 use crate::theme::colors::{ink, muted, TEAL};
 use crate::ui::widgets::*;
 use crate::{App, Message, Screen};
-use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_input};
+use iced::widget::{button, checkbox, column, container, row, scrollable, space, text, text_editor, text_input};
 use iced::{Center, Element, Fill, Task};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ const VOICE_ONLY: &str = "#config.startWithVideoMuted=true";
 pub struct State {
     groups: Vec<api::Group>,
     open: Option<i64>,
-    draft: String,
+    draft: text_editor::Content,
     creating: bool,
     name: String,
     members: String,
@@ -35,7 +35,7 @@ pub enum Msg {
     Tick,
     Loaded(String, Result<Vec<api::Group>, String>),
     Open(i64),
-    Draft(String),
+    Draft(text_editor::Action),
     Send,
     /// Account, call link to open, result.
     Posted(String, Option<String>, Result<(), String>),
@@ -153,7 +153,7 @@ impl App {
             Msg::Open(id) => {
                 self.chat.open = Some(id);
                 self.chat.creating = false;
-                self.chat.draft.clear();
+                self.chat.draft = text_editor::Content::new();
                 self.chat.note.clear();
                 self.chat.typed = None;
                 // Live settings carry over; what was loaded for the last group does not.
@@ -161,8 +161,8 @@ impl App {
                 self.chat.team = Team { left: old.left, paused: old.paused, status: old.status, newest_first: old.newest_first, ..Default::default() };
                 return self.live();
             }
-            Msg::Draft(v) => {
-                self.chat.draft = v;
+            Msg::Draft(action) => {
+                self.chat.draft.perform(action);
                 self.chat.typed = Some(Instant::now());
             }
             Msg::Join => {
@@ -231,7 +231,7 @@ impl App {
                 }
             }
             Msg::Changed(..) => {}
-            Msg::Send => return self.post(self.chat.draft.clone(), None),
+            Msg::Send => return self.post(self.chat.draft.text(), None),
             Msg::Call(video) => {
                 let room: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
                 let (kind, options) = if video { ("Video", "") } else { ("Voice", VOICE_ONLY) };
@@ -244,7 +244,7 @@ impl App {
                     Ok(()) => {
                         match call {
                             Some(link) => self.chat.note = api::open_browser(&link).err().unwrap_or_default(),
-                            None => self.chat.draft.clear(),
+                            None => self.chat.draft = text_editor::Content::new(),
                         }
                         return load(&self.server, &key);
                     }
@@ -323,7 +323,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::Chat(Msg::New));
     let mut list = column![].spacing(4);
     for g in &chat.groups {
-        let last = g.posts.last().map_or("No messages yet", |p| p.body.as_str());
+        let last = g.posts.last().map_or_else(|| "No messages yet".to_string(), |p| p.body.split_whitespace().collect::<Vec<_>>().join(" "));
         let name = title(app, g);
         let lines = column![
             row![bold(name).size(13).color(ink()), space::horizontal(), text(if g.broadcast { "Broadcast" } else { "" }).size(11).color(TEAL)],
@@ -372,7 +372,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 ]
                 .spacing(6)
                 .into(),
-                None => text(&p.body).size(14).into(),
+                None => crate::markup::view(&p.body),
             };
             posts = posts.push({
                 let mine = p.sender == app.mailbox;
@@ -382,11 +382,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         let composer: Element<'_, Message> = if can_post {
             row![
-                text_input("Write a message", &chat.draft)
-                    .on_input(|v| Message::Chat(Msg::Draft(v)))
-                    .on_submit(Message::Chat(Msg::Send))
-                    .padding(10)
-                    .style(field),
+                // Enter sends; Shift+Enter starts a new line.
+                text_editor(&chat.draft)
+                    .placeholder("Write a message")
+                    .on_action(|a| Message::Chat(Msg::Draft(a)))
+                    .key_binding(|press| {
+                        let enter = matches!(press.key, iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter));
+                        if enter && !press.modifiers.shift() {
+                            Some(text_editor::Binding::Custom(Message::Chat(Msg::Send)))
+                        } else {
+                            text_editor::Binding::from_key_press(press)
+                        }
+                    })
+                    .max_height(140)
+                    .padding(10),
                 button(icon(SEND, iced::Color::WHITE)).padding(10).style(primary).on_press(Message::Chat(Msg::Send)),
             ]
             .spacing(8)

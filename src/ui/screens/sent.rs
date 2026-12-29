@@ -12,11 +12,12 @@ struct Item<'a> {
     subject: &'a str,
     body: &'a str,
     time: &'a str,
+    contract: &'a str,
 }
 
 fn items(app: &App) -> Vec<Item<'_>> {
-    let sent = app.outbox.iter().map(|m| Item { key: (true, m.id), who: &m.company, subject: &m.subject, body: &m.body, time: &m.time });
-    let got = app.mail.iter().map(|m| Item { key: (false, m.id), who: &m.from, subject: &m.subject, body: &m.body, time: &m.time });
+    let sent = app.outbox.iter().map(|m| Item { key: (true, m.id), who: &m.company, subject: &m.subject, body: &m.body, time: &m.time, contract: &m.contract });
+    let got = app.mail.iter().map(|m| Item { key: (false, m.id), who: &m.from, subject: &m.subject, body: &m.body, time: &m.time, contract: &m.contract });
     let mut all: Vec<_> = sent.chain(got).filter(|i| app.listed(app.list, i.key)).collect();
     all.sort_by(|a, b| b.time.cmp(a.time));
     all
@@ -54,7 +55,7 @@ fn line_of<'a>(app: &'a App, i: Item<'a>) -> Element<'a, Message> {
     };
     let preview = i.body.split_whitespace().collect::<Vec<_>>().join(" ");
     let words = column![
-        row![text(heading(&i)).size(13).color(ink()), tag, space::horizontal(), right].spacing(6).align_y(Center).height(24),
+        row![text(heading(&i)).size(13).color(ink()), tag, text(if i.contract.is_empty() { "" } else { "Contract" }).size(11).color(crate::theme::colors::TEAL), space::horizontal(), right].spacing(6).align_y(Center).height(24),
         container(
             row![bold(i.subject).size(13).wrapping(text::Wrapping::None), text(preview).size(13).color(muted()).wrapping(text::Wrapping::None)].spacing(8)
         )
@@ -75,6 +76,15 @@ fn line_of<'a>(app: &'a App, i: Item<'a>) -> Element<'a, Message> {
     .on_enter(Message::Hover(Some(key)))
     .on_exit(Message::Hover(None))
     .into()
+}
+
+/// The download button for a sealed contract; nothing for other mail.
+pub fn attachment<'a>(app: &'a App, id: &str) -> Element<'a, Message> {
+    if id.is_empty() {
+        return space().into();
+    }
+    let get = button(text(format!("Download contract {id}")).size(13)).padding([6, 12]).style(soft(true)).on_press(Message::Download(id.to_string()));
+    column![get, text(app.saved_note.as_str()).size(12).color(muted())].spacing(4).into()
 }
 
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -102,6 +112,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 row![text(heading(i)).size(13).color(muted()), space::horizontal(), text(short_time(i.time)).size(12).color(muted())],
                 divider(),
                 text(i.body).size(14),
+                attachment(app, i.contract),
             ]
             .spacing(16),
         )

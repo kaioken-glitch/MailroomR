@@ -211,7 +211,7 @@ fn inbound_mail_is_private_and_skips_sign_in_codes() {
         .find("SELECT COUNT(*) OVER (), recipient, body FROM threads", params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map(Option::unwrap)
         .unwrap();
     assert_eq!((count, to.as_str(), body.as_str()), (1, "boss@acme.co.ke", "Hi & bye"));
-    let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false, mailbox: email.into(), personal: false, pending: false, mail: true };
+    let me = |email: &str| Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: false, mailbox: email.into(), personal: false, pending: false, mail: true, name: String::new() };
     assert!(visible(w, &me("boss@acme.co.ke"), &to));
     assert!(!visible(w, &me("a@acme.co.ke"), &to));
 }
@@ -234,7 +234,7 @@ fn personal_mode_gives_private_addresses_and_delivers_locally() {
     let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
-        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true }
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true, name: String::new() }
     };
     let ann = account("ann@gmail.com");
     let other = account("ann@yahoo.com");
@@ -257,7 +257,7 @@ fn chats_are_members_only_and_broadcasts_admin_only() {
     let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
-        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true }
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true, name: String::new() }
     };
     let (ann, bob, eve) = (account("ann@gmail.com"), account("bob@gmail.com"), account("eve@gmail.com"));
     let group = |broadcast, member: &str| chat::NewGroup { name: "Ops".into(), members: vec![member.into()], broadcast };
@@ -280,7 +280,7 @@ fn presence_and_folders_are_members_only() {
     let db = test_db();
     let account = |email: &str| {
         let mailbox = personal::mailbox(&db, w, email).unwrap();
-        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true }
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true, name: String::new() }
     };
     let (ann, bob, eve) = (account("ann@gmail.com"), account("bob@gmail.com"), account("eve@gmail.com"));
     let g = chat::create(&db, w, &ann, chat::NewGroup { name: "Ops".into(), members: vec!["bob@acme.co.ke".into()], broadcast: false }).unwrap();
@@ -365,7 +365,7 @@ fn only_joined_colleagues_can_be_picked() {
     let w = c.by_host("127.0.0.1").unwrap();
     onboarding::add(&db, w, "boss@gmail.com", "mate@gmail.com", "Member").unwrap();
     let me = Me { workspace: "biz".into(), email: "boss@gmail.com".into(), role: "Owner", external: false,
-        mailbox: "boss@gmail.com".into(), personal: false, pending: false, mail: false };
+        mailbox: "boss@gmail.com".into(), personal: false, pending: false, mail: false, name: String::new() };
     assert_eq!(chat::people(&db, w, &me).unwrap(), ["boss@gmail.com"]);
     db.execute("INSERT INTO invites VALUES ($1,'mate@gmail.com','Member')", params![w.slug]).unwrap();
     onboarding::accept(&db, w, "mate@gmail.com", 1).unwrap();
@@ -442,4 +442,56 @@ owners = ["b@gmail.com"]
     assert_eq!(both.iter().map(|o| (o.me.workspace.as_str(), o.me.pending)).collect::<Vec<_>>(), [("one", false), ("two", true)]);
     onboarding::remove(&db, two, "a@gmail.com").unwrap();
     assert_eq!(open_companies(&db, &config, "a@gmail.com", expires).unwrap().len(), 1);
+}
+
+#[test]
+fn a_gmail_business_delivers_to_joined_members_only() {
+    let toml = "[[workspace]]\nslug = \"biz\"\nname = \"Biz\"\nsign_in = \"gmail\"\nhosts = [\"127.0.0.1\"]\nowners = [\"boss@gmail.com\"]\n";
+    let c = Config::parse(toml).unwrap();
+    let db = test_db();
+    onboarding::setup(&db, &c).unwrap();
+    let w = c.by_host("127.0.0.1").unwrap();
+    onboarding::add(&db, w, "boss@gmail.com", "mate@gmail.com", "Member").unwrap();
+    db.execute("INSERT INTO invites VALUES ($1,'mate@gmail.com','Member')", params![w.slug]).unwrap();
+    let me = describe(&db, w, "boss@gmail.com".into()).unwrap().unwrap();
+    assert_eq!((me.name.as_str(), me.mail), ("Biz", true));
+    let mail = |to: &str| personal::Outgoing { to: to.into(), subject: "Hi".into(), body: "One\nTwo".into() };
+    // Invited is not yet joined, and outsiders are refused.
+    for to in ["mate@gmail.com", "else@example.com"] {
+        assert_eq!(personal::prepare(&db, w, &me, mail(to)).err().unwrap().0, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    onboarding::accept(&db, w, "mate@gmail.com", 1).unwrap();
+    let (_, outside) = personal::prepare(&db, w, &me, mail("mate@gmail.com")).unwrap();
+    assert!(!outside);
+    let to: String = db.find("SELECT recipient FROM threads WHERE workspace=$1", params![w.slug], |r| r.get(0)).unwrap().unwrap();
+    assert_eq!(to, "mate@gmail.com");
+}
+
+#[test]
+fn a_contract_is_stamped_delivered_and_its_record_cannot_change() {
+    use lopdf::{dictionary, Document};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+    doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()] }.into());
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+
+    let toml = "[[workspace]]\nslug = \"biz\"\nname = \"Biz\"\nsign_in = \"gmail\"\nhosts = [\"127.0.0.1\"]\nowners = [\"boss@gmail.com\"]\n";
+    let c = Config::parse(toml).unwrap();
+    let db = test_db();
+    onboarding::setup(&db, &c).unwrap();
+    let w = c.by_host("127.0.0.1").unwrap();
+    let me = describe(&db, w, "boss@gmail.com".into()).unwrap().unwrap();
+    let sealed = contracts::seal(w, &me, "Director", "2026-12-29 10:00:00 UTC", &pdf).unwrap();
+    assert_ne!(sealed.before, sealed.after);
+    assert!(Document::load_mem(&sealed.pdf).is_ok());
+    let meta = contracts::Meta { to: "boss@gmail.com".into(), subject: "Supply agreement".into(), body: String::new(), signer_role: "Director".into(), consent: true };
+    let id = contracts::record(&db, w, &me, meta, sealed).unwrap();
+    assert!(contracts::open(&db, w, &me, &id).unwrap().starts_with(b"%PDF-"));
+    assert!(db.execute("UPDATE contract_audit SET actor='x'", params![]).is_err());
+    assert!(db.execute("DELETE FROM contract_audit", params![]).is_err());
 }

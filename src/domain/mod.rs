@@ -8,6 +8,7 @@ pub struct Mail {
     pub body: String,
     pub time: String,
     pub unread: bool,
+    pub contract: String,
 }
 
 /// The name to show for a sender. Outside mail usually carries one; company mail only has

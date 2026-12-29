@@ -36,6 +36,8 @@ pub struct Account {
     sent_open: Option<crate::Key>,
     marks: std::collections::HashMap<crate::Key, crate::Mark>,
     mail_on: bool,
+    company_name: String,
+    contract: crate::contract::Draft,
     pending: Vec<api::Invite>,
     joining: Option<crate::ui::screens::onboarding::Join>,
 }
@@ -74,6 +76,7 @@ pub fn messages(list: Vec<api::Thread>, read: &HashSet<i64>) -> Vec<domain::Mail
             body: t.body,
             time: t.time,
             verified: t.verified,
+            contract: t.contract,
         })
         .collect()
 }
@@ -126,6 +129,8 @@ impl App {
         swap(&mut self.sent_open, &mut a.sent_open);
         swap(&mut self.marks, &mut a.marks);
         swap(&mut self.mail_on, &mut a.mail_on);
+        swap(&mut self.company_name, &mut a.company_name);
+        swap(&mut self.contract, &mut a.contract);
         swap(&mut self.pending, &mut a.pending);
         swap(&mut self.chat, &mut a.chat);
         swap(&mut self.joining, &mut a.joining);
@@ -187,7 +192,8 @@ impl App {
                 server,
                 mailbox: company.me.mailbox,
                 email: company.me.email,
-                workspace: company.name,
+                workspace: company.name.clone(),
+                company_name: company.name,
                 my_role: company.me.role,
                 personal: false,
                 mail_on: company.me.mail,
@@ -222,7 +228,7 @@ mod tests {
         let list = || vec![api::Opened {
             name: "Test Company".into(),
             token: "c".into(),
-            me: api::Me { email: "a@g.com".into(), mailbox: "a@g.com".into(), personal: false, workspace: "testco".into(), role: "Owner".into(), pending: false, mail: false },
+            me: api::Me { email: "a@g.com".into(), mailbox: "a@g.com".into(), personal: false, name: "Test Company".into(), workspace: "testco".into(), role: "Owner".into(), pending: false, mail: false },
         }];
         let mut app = App::new();
         app.server = "https://x.de".into();

@@ -10,6 +10,7 @@ impl Param for i64 { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(*s
 impl Param for i32 { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(i64::from(*self)) } }
 impl Param for bool { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(i64::from(*self)) } }
 impl Param for str { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(self) } }
+impl Param for Vec<u8> { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(self.as_slice()) } }
 impl Param for String { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(self.as_str()) } }
 impl<T: Param + ?Sized> Param for &T { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { (**self).boxed() } }
 impl<T: ToSql + Sync> Param for Option<T> { fn boxed(&self) -> Box<dyn ToSql + Sync + '_> { Box::new(self) } }
@@ -22,6 +23,7 @@ macro_rules! params {
 pub trait Column: Sized { fn read(row: &postgres::Row, i: usize) -> Result<Self>; }
 impl Column for i64 { fn read(r: &postgres::Row, i: usize) -> Result<Self> { r.try_get(i) } }
 impl Column for bool { fn read(r: &postgres::Row, i: usize) -> Result<Self> { r.try_get::<_, i64>(i).map(|n| n != 0) } }
+impl Column for Vec<u8> { fn read(r: &postgres::Row, i: usize) -> Result<Self> { r.try_get(i) } }
 impl Column for String { fn read(r: &postgres::Row, i: usize) -> Result<Self> { r.try_get(i) } }
 impl<T> Column for Option<T> where for<'a> T: postgres::types::FromSql<'a> {
     fn read(r: &postgres::Row, i: usize) -> Result<Self> { r.try_get(i) }

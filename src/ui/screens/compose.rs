@@ -14,15 +14,19 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Some(m) if m.verified && internal(&m.company, &app.mailbox) => (format!("{} · Internal", m.company), muted()),
         Some(m) if m.verified => (format!("{} · Verified", m.company), green()),
         Some(_) => ("Earlier mail from this address was unverified".to_string(), amber()),
+        None if !app.personal && !app.company_name.is_empty() => (format!("Sending as {} \u{b7} {}", app.company_name, app.mailbox), muted()),
         None => (format!("From {}", app.mailbox), muted()),
     };
     let body = text_editor(&app.body).placeholder("Write your message").on_action(Message::Body).padding(16).height(Fill);
-    let status: Element<'_, Message> = if !app.send_note.is_empty() {
+    // Errors get their own line so a long reason is never squeezed out of the footer.
+    let failed = !matches!(app.send_note.as_str(), "" | "Sent" | "Sending...");
+    let status: Element<'_, Message> = if !app.send_note.is_empty() && !failed {
         send_status(&app.send_note)
     } else {
         text(if app.saved { "Draft saved for this session" } else { "" }).size(12).color(muted()).into()
     };
-    let ready = !app.sending && app.to.contains('@') && !app.body.text().trim().is_empty();
+    let contract = app.company_workspace() && app.contract.on(&app.subject);
+    let ready = !app.sending && app.to.contains('@') && (contract || !app.body.text().trim().is_empty());
     let footer = row![
         button(text("Discard").size(13)).padding([8, 14]).style(soft(false)).on_press(Message::Discard),
         space::horizontal(),
@@ -32,7 +36,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     ]
     .spacing(8)
     .align_y(Center);
-    let content = column![
+    let mut content = column![
         bold("New message").size(20),
         field_row("To", "name@example.com", &app.to, Message::To),
         container(text(note).size(12).color(color)).padding(iced::padding::left(64)),
@@ -40,9 +44,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         divider(),
         body,
         text("Test release: mail is not end-to-end encrypted.").size(12).color(muted()),
-        footer,
     ]
     .spacing(12)
     .max_width(820);
+    if app.company_workspace() {
+        content = content.push(crate::contract::strip(app));
+    }
+    if failed {
+        content = content.push(send_status(&app.send_note));
+    }
+    content = content.push(footer);
     framed(container(content).center_x(Fill).padding(24))
 }

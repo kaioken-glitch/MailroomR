@@ -62,7 +62,7 @@ pub struct Outgoing { pub to: String, pub subject: String, pub body: String }
 /// Checks a message and, when the recipient is on this server, delivers it.
 /// Returns the clean message and whether it still has to go out through the mail provider.
 pub fn prepare(db: &Connection, w: &Workspace, me: &Me, mut m: Outgoing) -> Reply<(Outgoing, bool)> {
-    if domain_of(&me.mailbox) != w.domain {
+    if !w.is_company(&me.mailbox) {
         return Err((StatusCode::FORBIDDEN, "Outside members can't send from this workspace"));
     }
     m.to = normalize(&m.to).ok_or((StatusCode::BAD_REQUEST, "Enter the recipient's email address"))?;
@@ -73,8 +73,16 @@ pub fn prepare(db: &Connection, w: &Workspace, me: &Me, mut m: Outgoing) -> Repl
     if m.body.trim().is_empty() || m.body.len() > 100_000 {
         return Err((StatusCode::BAD_REQUEST, "Write a message (up to 100,000 characters)"));
     }
-    let here = domain_of(&m.to) == w.domain;
-    if here && !exists(db, w, &m.to).map_err(broken)? {
+    // A Gmail business has no domain of its own: "here" means someone who has joined it.
+    let here = w.gmail() || domain_of(&m.to) == w.domain;
+    if w.gmail() {
+        let joined = w.owners.contains(&m.to)
+            || db.find("SELECT COUNT(*) FROM memberships WHERE company=$1 AND email=$2 AND status='active'", params![w.slug, m.to], |r| r.get::<i64>(0))
+                .map_err(broken)?.is_some_and(|n: i64| n > 0);
+        if !joined {
+            return Err((StatusCode::UNPROCESSABLE_ENTITY, "External sending isn't enabled for this workspace yet. Send to someone who has joined it."));
+        }
+    } else if here && !exists(db, w, &m.to).map_err(broken)? {
         return Err((StatusCode::NOT_FOUND, "Nobody here has that address"));
     }
     if recent(db, &w.slug, Some(&me.email), "send")? >= SENDS_PER_DAY
@@ -114,7 +122,7 @@ pub async fn send(State(app): Shared, h: HeaderMap, Json(out): Json<Outgoing>) -
     if outside {
         let failed: Fail = (StatusCode::BAD_GATEWAY, "The mail provider didn't accept the message");
         let (mailer, from, to, subject, body) = (app.clone(), me.mailbox.clone(), m.to.clone(), m.subject.clone(), m.body.clone());
-        tokio::task::spawn_blocking(move || mailer.mailer.send(Some(&from), &to, &subject, &body))
+        tokio::task::spawn_blocking(move || mailer.personal_mailer.as_ref().unwrap_or(&mailer.mailer).send(Some(&from), &to, &subject, &body))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r)
@@ -133,12 +141,12 @@ pub async fn sent(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSumm
     let me = session(&db, w, &h)?;
     let rows = db
         .query(
-            "SELECT id, recipient, subject, body, to_char(to_timestamp(at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"')
+            "SELECT id, recipient, subject, body, to_char(to_timestamp(at) AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'), contract_id
              FROM sent WHERE workspace=$1 AND owner=$2 ORDER BY id DESC LIMIT 200",
             params![w.slug, me.mailbox],
             |r| {
                 let to: String = r.get(1)?;
-                Ok(ThreadSummary { id: r.get(0)?, from: to.clone(), company: to, subject: r.get(2)?, body: r.get(3)?, time: r.get(4)?, unread: false, verified: true })
+                Ok(ThreadSummary { contract: r.get(5)?, id: r.get(0)?, from: to.clone(), company: to, subject: r.get(2)?, body: r.get(3)?, time: r.get(4)?, unread: false, verified: true })
             },
         )
         .map_err(broken)?;

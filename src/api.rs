@@ -21,6 +21,8 @@ pub struct Me {
     pub mailbox: String,
     pub personal: bool,
     pub workspace: String,
+    /// The company's display name; empty for the personal inbox or an older server.
+    pub name: String,
     pub role: String,
     /// Invited but the policy is not accepted yet.
     pub pending: bool,
@@ -55,6 +57,8 @@ pub struct Thread {
     pub time: String,
     pub unread: bool,
     pub verified: bool,
+    /// Empty unless a sealed contract is attached.
+    pub contract: String,
 }
 
 /// The server without any `/w/name` on the end.
@@ -182,7 +186,7 @@ fn signed_in(server: &str, token: String) -> Result<(String, Me), String> {
 }
 
 fn parse_me(me: &ureq::serde_json::Value) -> Me {
-    Me { email: text(me, "email"), mailbox: text(me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(me, "workspace"), role: text(me, "role"), pending: me["pending"].as_bool().unwrap_or(false), mail: me["mail"].as_bool().unwrap_or(true) }
+    Me { email: text(me, "email"), mailbox: text(me, "mailbox"), personal: me["personal"].as_bool().unwrap_or(false), workspace: text(me, "workspace"), name: text(me, "name"), role: text(me, "role"), pending: me["pending"].as_bool().unwrap_or(false), mail: me["mail"].as_bool().unwrap_or(true) }
 }
 
 /// A company the signed-in person belongs to, with its own session.
@@ -407,7 +411,43 @@ pub async fn remove_item(server: String, token: String, group: i64, item: i64) -
 
 pub async fn send(server: String, token: String, to: String, subject: String, body: String) -> Result<(), String> {
     let message = ureq::json!({ "to": to.trim(), "subject": subject, "body": body });
-    read(request("POST", &server, "/send", Some(&token)).send_json(message)).map(|_| ())
+    match request("POST", &server, "/send", Some(&token)).send_json(message) {
+        Err(ureq::Error::Status(code, res)) => Err(send_error(code, res.into_string().unwrap_or_default())),
+        other => read(other).map(|_| ()),
+    }
+}
+
+pub async fn send_contract(server: String, token: String, to: String, subject: String, body: String, role: String, consent: bool, pdf: Vec<u8>) -> Result<(), String> {
+    let mut data = ureq::json!({ "to": to.trim(), "subject": subject, "body": body, "signer_role": role, "consent": consent }).to_string().into_bytes();
+    data.push(b'\n');
+    data.extend(pdf);
+    match request("POST", &server, "/contracts", Some(&token)).send_bytes(&data) {
+        Err(ureq::Error::Status(code, res)) => Err(send_error(code, res.into_string().unwrap_or_default())),
+        other => read(other).map(|_| ()),
+    }
+}
+
+/// Saves the sealed PDF to the Downloads folder and returns where it went.
+pub async fn download(server: String, token: String, id: String) -> Result<String, String> {
+    if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err("That contract number isn't valid".into());
+    }
+    let res = request("GET", &server, &format!("/contracts/{id}/file"), Some(&token)).call().map_err(|_| "Couldn't download the contract")?;
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("No home folder found")?;
+    let path = std::path::Path::new(&home).join("Downloads").join(format!("{id}.pdf"));
+    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    std::io::copy(&mut res.into_reader(), &mut file).map_err(|e| e.to_string())?;
+    Ok(format!("Saved to {}", path.display()))
+}
+
+/// Never empty, so a refused send is always visible.
+fn send_error(code: u16, body: String) -> String {
+    let body = body.trim();
+    match code {
+        401 => "Your session ended. Sign in again, then resend.".into(),
+        _ if body.is_empty() || body.starts_with('<') => format!("The server couldn't send the message (error {code})"),
+        _ => body.chars().take(200).collect(),
+    }
 }
 
 pub async fn threads(server: String, token: String) -> Result<Vec<Thread>, String> {
@@ -432,6 +472,7 @@ fn list_threads(server: &str, token: &str, path: &str) -> Result<Vec<Thread>, St
             time: text(&v, "time"),
             unread: v["unread"].as_bool().unwrap_or(false),
             verified: v["verified"].as_bool().unwrap_or(false),
+            contract: text(&v, "contract"),
         })
         .collect())
 }

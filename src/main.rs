@@ -5,6 +5,8 @@ mod api;
 mod chat;
 mod team;
 mod domain;
+mod markup;
+mod contract;
 mod theme;
 mod ui;
 
@@ -139,6 +141,10 @@ pub enum Message {
     Accepted(String, Result<(), String>),
     Joined,
     OpenItem(Option<Key>),
+    Contract(contract::Msg),
+    FileDropped(std::path::PathBuf),
+    Download(String),
+    Downloaded(Result<String, String>),
     List(&'static str),
     Hover(Option<Key>),
     Star(Key),
@@ -174,6 +180,11 @@ pub struct App {
     pub team_open: bool,
     /// Off where the workspace can't send mail.
     pub mail_on: bool,
+    /// The company workspace's name; empty in the personal inbox.
+    pub company_name: String,
+    pub contract: contract::Draft,
+    /// Where the last download went, or why it failed.
+    pub saved_note: String,
     /// When the account menu opened, and how far the address has scrolled since.
     pub menu_since: Option<std::time::Instant>,
     pub scroll: usize,
@@ -261,6 +272,9 @@ impl App {
             more: false,
             team_open: false,
             mail_on: true,
+            company_name: String::new(),
+            contract: Default::default(),
+            saved_note: String::new(),
             menu_since: None,
             scroll: 0,
             copied: false,
@@ -320,6 +334,13 @@ impl App {
             .collect()
     }
 
+    pub fn contract_of(&self, key: Key) -> &str {
+        if key.0 {
+            return self.outbox.iter().find(|m| m.id == key.1).map_or("", |m| &m.contract);
+        }
+        self.mail.iter().find(|m| m.id == key.1).map_or("", |m| &m.contract)
+    }
+
     /// Whether a message belongs in one of the list pages.
     pub fn listed(&self, list: &str, key: Key) -> bool {
         let m = self.marks.get(&key).copied().unwrap_or_default();
@@ -331,6 +352,7 @@ impl App {
             "Starred" => m.star,
             "Archive" => m.archived,
             "All mail" => true,
+            "Contract" => !self.contract_of(key).is_empty(),
             _ => m.label > 0 && ui::widgets::LABELS.get(m.label as usize - 1) == Some(&list),
         }
     }
@@ -356,6 +378,10 @@ impl App {
         }
     }
 
+    pub fn company_workspace(&self) -> bool {
+        !self.personal && !self.company_name.is_empty()
+    }
+
     fn submit(&mut self, reply: bool) -> iced::Task<Message> {
         let Some(token) = self.token.clone() else { return iced::Task::none() };
         let (to, subject, body) = if reply {
@@ -365,13 +391,32 @@ impl App {
         } else {
             (self.to.clone(), self.subject.clone(), self.body.text())
         };
-        if self.sending || !to.contains('@') || body.trim().is_empty() {
+        // A contract may go without a message; anything else needs one.
+        let contract = !reply && self.company_workspace() && self.contract.on(&subject);
+        if self.sending || !to.contains('@') || (!contract && body.trim().is_empty()) {
+            return iced::Task::none();
+        }
+        let problem = match (&self.contract.file, contract) {
+            (None, true) => Some("Attach the contract PDF, or untick Contract"),
+            (Some(_), false) if !reply => Some("Tick Contract to send the PDF, or remove it"),
+            (Some(_), true) if self.contract.role.trim().is_empty() || !self.contract.consent => Some("Give your signer role and tick consent"),
+            _ => None,
+        };
+        if let Some(problem) = problem {
+            self.send_note = problem.into();
             return iced::Task::none();
         }
         self.sending = true;
         self.send_note = "Sending...".into();
         let key = token.clone();
-        iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), move |r| Message::Delivered(key.clone(), reply, r))
+        let done = move |r| Message::Delivered(key.clone(), reply, r);
+        match &self.contract.file {
+            Some((_, pdf, _)) if contract => iced::Task::perform(
+                api::send_contract(self.server.clone(), token, to, subject, body, self.contract.role.clone(), self.contract.consent, pdf.clone()),
+                done,
+            ),
+            _ => iced::Task::perform(api::send(self.server.clone(), token, to, subject, body), done),
+        }
     }
 
     /// Fetches the invitation for the open account, if it is still waiting to join.
@@ -392,6 +437,12 @@ impl App {
             self.menu = false;
         }
         match message {
+            Message::Download(id) => {
+                if let Some(token) = self.token.clone() {
+                    self.saved_note = "Downloading...".into();
+                    return iced::Task::perform(api::download(self.server.clone(), token, id), Message::Downloaded);
+                }
+            }
             Message::Send if !self.note => return self.submit(true),
             Message::CopyAddress => {
                 self.copied = true;
@@ -497,6 +548,7 @@ impl App {
                 self.mailbox = me.mailbox;
                 self.personal = me.personal;
                 self.mail_on = me.mail;
+                self.company_name = me.name;
                 self.sent_open = None;
                 self.marks.clear();
                 self.list = "Sent";
@@ -504,6 +556,7 @@ impl App {
                 self.send_note.clear();
                 self.sending = false;
                 self.to.clear();
+                self.contract = Default::default();
                 self.subject.clear();
                 self.body = text_editor::Content::new();
                 self.pending.clear();
@@ -753,6 +806,7 @@ impl App {
                 self.digest = "Daily";
             }
             Message::Discard => {
+                self.contract = Default::default();
                 self.to.clear();
                 self.subject.clear();
                 self.body = text_editor::Content::new();
@@ -791,6 +845,7 @@ impl App {
             | Message::Chat(_)
             | Message::Switch(_)
             | Message::Workspaces(..)
+            | Message::Download(..)
             | Message::AddAccount
             | Message::CancelAdd
             | Message::SignOut
@@ -802,7 +857,13 @@ impl App {
             | Message::CopyAddress
             | Message::Delivered(..)
             | Message::Outbox(..) => {}
-            Message::OpenItem(k) => self.sent_open = k,
+            Message::OpenItem(k) => {
+                self.sent_open = k;
+                self.saved_note.clear();
+            }
+            Message::Contract(m) => self.contract.update(m),
+            Message::FileDropped(path) => self.contract.attach(path),
+            Message::Downloaded(r) => self.saved_note = r.unwrap_or_else(|e| e),
             Message::List(name) => {
                 self.list = name;
                 self.sent_open = None;
@@ -896,11 +957,20 @@ impl App {
 
     /// Redraws only while an address that needs scrolling is on screen.
     fn subscription(&self) -> iced::Subscription<Message> {
-        if self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH {
+        let drops = if self.screen == Screen::Compose && self.company_workspace() {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+                _ => None,
+            })
+        } else {
+            iced::Subscription::none()
+        };
+        let marquee = if self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH {
             iced::window::frames().map(Message::Tick)
         } else {
             iced::Subscription::none()
-        }
+        };
+        iced::Subscription::batch([drops, marquee])
     }
 
     fn theme(&self) -> iced::Theme {

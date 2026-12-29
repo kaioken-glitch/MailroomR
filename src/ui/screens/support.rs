@@ -136,10 +136,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
         for (_, note) in app.notes.iter().filter(|n| n.0 == got.id) {
             body = body.push(label(CARD, note, amber()));
         }
+        body = body.push(crate::ui::screens::sent::attachment(app, &got.contract));
         entries.push((&got.time, got.id, false, bubble(false, person(&got.from), Some(&got.company), &got.time, body.into())));
     }
     for sent in app.outbox.iter().filter(|x| x.company == m.company) {
-        let body = column![bold(sent.subject.as_str()).size(13), text(sent.body.as_str()).size(14)].spacing(6);
+        let body = column![bold(sent.subject.as_str()).size(13), text(sent.body.as_str()).size(14), crate::ui::screens::sent::attachment(app, &sent.contract)].spacing(6);
         entries.push((&sent.time, sent.id, true, bubble(true, "You".into(), None, &sent.time, body.into())));
     }
     entries.sort_by(|a, b| (a.0, a.2, a.1).cmp(&(b.0, b.2, b.1)));

@@ -100,3 +100,15 @@ DO $$ DECLARE t record; BEGIN
   END LOOP;
 END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA mailroom FROM PUBLIC;
+
+-- Contracts: the sealed PDF is stored once; sender and recipient each reach it through the server.
+ALTER TABLE threads ADD COLUMN IF NOT EXISTS contract_id text;
+ALTER TABLE sent ADD COLUMN IF NOT EXISTS contract_id text;
+CREATE TABLE IF NOT EXISTS contracts(id text PRIMARY KEY, workspace text NOT NULL, sender text NOT NULL, recipient text NOT NULL,
+  signer_role text NOT NULL, sha256_before text NOT NULL, sha256_sealed text NOT NULL, sha256_after text NOT NULL,
+  sealed_at text NOT NULL, pdf bytea NOT NULL);
+CREATE TABLE IF NOT EXISTS contract_audit(at timestamptz NOT NULL DEFAULT now(), contract_id text NOT NULL, workspace text NOT NULL,
+  actor text NOT NULL, action text NOT NULL, sha256_before text NOT NULL, sha256_after text NOT NULL);
+CREATE OR REPLACE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'append_only'; END $$;
+DROP TRIGGER IF EXISTS contract_audit_append_only ON contract_audit;
+CREATE TRIGGER contract_audit_append_only BEFORE UPDATE OR DELETE ON contract_audit FOR EACH ROW EXECUTE FUNCTION refuse_change();

@@ -2,6 +2,7 @@
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod chat;
 mod config;
+mod contracts;
 mod db;
 mod google;
 mod inbound;
@@ -30,6 +31,8 @@ struct App {
     config: Config,
     db: Mutex<Connection>,
     mailer: mail::Mailer,
+    /// Sends from private addresses while the main provider is Resend.
+    personal_mailer: Option<mail::Mailer>,
     google: Option<google::Google>,
     /// "user:password" the mail webhook must present.
     inbound: Option<String>,
@@ -48,12 +51,13 @@ struct GoogleCode { code: String, verifier: String, redirect_uri: String }
 struct NewInvite { email: String, role: String }
 #[derive(Serialize)]
 struct Health { ok: bool, service: &'static str }
-#[derive(Serialize)]
-struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool, mail: bool }
+#[derive(Clone, Serialize)]
+struct Me { workspace: String, email: String, role: &'static str, external: bool, mailbox: String, personal: bool, pending: bool, mail: bool, name: String }
 #[derive(Serialize)]
 struct Invite { email: String, role: String, external: bool, status: String }
 #[derive(Serialize)]
 struct ThreadSummary {
+    contract: Option<String>,
     id: i64,
     from: String,
     company: String,
@@ -343,7 +347,7 @@ fn describe(db: &Connection, w: &Workspace, email: String) -> Reply<Option<Me>> 
     let external = !w.is_company(&email);
     let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
     let pending = onboarding::pending(db, w, &email)?;
-    Ok(Some(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: !w.gmail() }))
+    Ok(Some(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: true, name: w.name.clone().filter(|_| !w.personal).unwrap_or_default() }))
 }
 
 #[derive(Serialize)]
@@ -394,11 +398,12 @@ async fn threads(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<ThreadSumma
     let me = session(&db, w, &h)?;
     let rows = db
         .query(
-            "SELECT id, sender, company, subject, body, sent_at, unread, verified, recipient
+            "SELECT id, sender, company, subject, body, sent_at, unread, verified, recipient, contract_id
              FROM threads WHERE workspace=$1 ORDER BY id DESC",
             params![w.slug],
             |r| {
                 let thread = ThreadSummary {
+                    contract: r.get(9)?,
                     id: r.get(0)?, from: r.get(1)?, company: r.get(2)?, subject: r.get(3)?,
                     body: r.get(4)?, time: r.get(5)?, unread: r.get(6)?, verified: r.get(7)?,
                 };
@@ -526,6 +531,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!("Sign-in codes: {}", mailer.describe());
     let google = google::Google::from_env();
+    let personal_mailer = mail::Mailer::personal_from_env(config.mail_from.clone())?;
     println!("Google sign-in: {}", if google.is_some() { "on" } else { "off" });
     let inbound = inbound::credentials()?;
     println!("Inbound mail: {}", if inbound.is_some() { "on" } else { "off" });
@@ -538,6 +544,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/threads", get(threads))
         .route("/send", post(personal::send))
         .route("/sent", get(personal::sent))
+        .route("/contracts", post(contracts::create).layer(axum::extract::DefaultBodyLimit::max(contracts::MAX_PDF + 200_000)))
+        .route("/contracts/:id/file", get(contracts::file))
         .route("/people", get(chat::get_people))
         .route("/groups", get(chat::get_groups).post(chat::post_group))
         .route("/groups/:id/messages", post(chat::post_message))
@@ -555,7 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/logout", post(logout))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer, google, inbound }));
+        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     let app = Router::new().fallback_service(app).layer(axum::middleware::map_request(route_company));

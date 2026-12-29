@@ -29,11 +29,27 @@ impl Mailer {
         if provider.eq_ignore_ascii_case("smtp") && !dry {
             return Self::smtp(&var("SMTP_HOST"), &var("SMTP_PORT"), var("SMTP_USER"), var("SMTP_PASS"), from);
         }
-        let mut key = var("MAIL_API_KEY");
+        let from = Some(var("FROM_ADDRESS")).filter(|v| !v.is_empty()).or(from);
+        let mut key = if provider.eq_ignore_ascii_case("resend") { var("RESEND_API_KEY") } else { String::new() };
+        if key.is_empty() {
+            key = var("MAIL_API_KEY");
+        }
         if key.is_empty() && !provider.eq_ignore_ascii_case("resend") {
             key = var("POSTMARK_SERVER_TOKEN");
         }
         Self::choose(&var("MAIL_DRY_RUN"), &provider, key, from)
+    }
+
+    /// Private addresses are on the inbound domain, which only Postmark has verified. With
+    /// MAIL_PROVIDER=resend, POSTMARK_SERVER_TOKEN keeps their mail going through Postmark.
+    pub fn personal_from_env(from: Option<String>) -> Result<Option<Self>, String> {
+        let var = |name| std::env::var(name).unwrap_or_default().trim().to_string();
+        let token = var("POSTMARK_SERVER_TOKEN");
+        if !var("MAIL_PROVIDER").eq_ignore_ascii_case("resend") || token.is_empty() {
+            return Ok(None);
+        }
+        let from = Some(var("FROM_ADDRESS")).filter(|v| !v.is_empty()).or(from);
+        Self::choose(&var("MAIL_DRY_RUN"), "postmark", token, from).map(Some)
     }
 
     pub fn choose(dry_run: &str, provider: &str, key: String, from: Option<String>) -> Result<Self, String> {

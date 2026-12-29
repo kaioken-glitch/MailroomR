@@ -132,8 +132,10 @@ pub fn save(server: &str) {
 }
 
 fn request(method: &str, server: &str, path: &str, token: Option<&str>) -> ureq::Request {
-    let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build();
-    let req = agent.request(method, &format!("{server}{path}"));
+    // One shared agent keeps connections open, so requests skip a new TLS handshake.
+    static AGENT: std::sync::LazyLock<ureq::Agent> =
+        std::sync::LazyLock::new(|| ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build());
+    let req = AGENT.request(method, &format!("{server}{path}"));
     match token {
         Some(t) => req.set("authorization", &format!("Bearer {t}")),
         None => req,

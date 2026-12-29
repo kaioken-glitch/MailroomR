@@ -5,6 +5,8 @@ mod api;
 mod chat;
 mod team;
 mod domain;
+mod links;
+mod mail_links;
 mod markup;
 mod contract;
 mod theme;
@@ -69,6 +71,9 @@ pub enum Screen {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ConfirmLink(String),
+    OpenLink(String),
+    CopyText(String),
     Go(Screen),
     Email(String),
     Code(String),
@@ -156,6 +161,7 @@ pub enum Message {
 }
 
 pub struct App {
+    pub confirm_link: Option<String>,
     pub settings_search: String,
     pub workspace: String,
     pub compact: bool,
@@ -286,6 +292,7 @@ impl App {
             resolved: Vec::new(),
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
+            confirm_link: None,
             mail: Vec::new(),
             selected: 0,
             unread_only: false,
@@ -444,6 +451,12 @@ impl App {
                 }
             }
             Message::Send if !self.note => return self.submit(true),
+            Message::ConfirmLink(url) => self.confirm_link = Some(url),
+            Message::OpenLink(url) => {
+                self.confirm_link = None;
+                let _ = open::that_detached(url);
+            }
+            Message::CopyText(value) => return iced::clipboard::write(value),
             Message::CopyAddress => {
                 self.copied = true;
                 return iced::clipboard::write(self.mailbox.clone());
@@ -917,6 +930,7 @@ impl App {
             Message::SaveDraft => self.saved = true,
             Message::InviteEmail(v) => self.invite = v,
             Message::Notify(e, c, v) => self.notify[e][c] = v,
+            Message::ConfirmLink(_) | Message::OpenLink(_) | Message::CopyText(_) => {}
         }
     }
 

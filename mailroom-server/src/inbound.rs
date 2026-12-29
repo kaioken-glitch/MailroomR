@@ -109,6 +109,7 @@ pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mai
     let subject = if subject.is_empty() { "(no subject)".to_string() } else { subject };
     let body = if mail.text_body.trim().is_empty() { html_to_text(&mail.html_body) } else { mail.text_body.clone() };
     let body: String = body.trim().chars().take(MAX_BODY).collect();
+    let body = keep_links(body, &mail.html_body);
     db.execute(
         "INSERT INTO threads(workspace, sender, company, subject, body, sent_at, verified, recipient, message_id)
          VALUES ($1,$2,$3,$4,$5,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'),$6,$7,$8) ON CONFLICT DO NOTHING",
@@ -150,6 +151,23 @@ pub fn verified(headers: &[Header], sender: &str) -> bool {
         })
     });
     dkim || spf
+}
+
+/// Adds "Label <url>" lines for HTML links the text doesn't already contain.
+/// The URL is stored whole and is never requested by the server.
+fn keep_links(mut body: String, html: &str) -> String {
+    let anchors = scraper::Selector::parse("a[href]").expect("valid selector");
+    let doc = scraper::Html::parse_document(html);
+    for a in doc.select(&anchors).take(30) {
+        let href = a.value().attr("href").unwrap_or_default().trim();
+        let web = href.starts_with("https://") || href.starts_with("http://");
+        if !web || href.contains(['<', '>', ' ', '\n']) || body.contains(href) {
+            continue;
+        }
+        let label = a.text().collect::<String>().replace(['<', '>'], "");
+        body.push_str(&format!("\n{} <{href}>", one_line(&label, 100)));
+    }
+    body
 }
 
 /// Rough plain text for HTML-only mail. The app shows text only, so nothing here can execute.

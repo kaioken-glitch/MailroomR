@@ -129,7 +129,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Their mail and your replies, oldest first. Times are "YYYY-MM-DD HH:MM UTC", so they sort as text.
     let mut entries: Vec<(&str, i64, bool, Element<'_, Message>)> = Vec::new();
     for got in app.mail.iter().filter(|x| x.company == m.company) {
-        let mut body = column![bold(got.subject.as_str()).size(13), crate::markup::view(&got.body)].spacing(6);
+        let mut body = column![bold(got.subject.as_str()).size(13), crate::mail_links::view(app, &got.body)].spacing(6);
         if !got.verified {
             body = body.push(label(ALERT, "Sender not verified", amber()));
         }

@@ -101,6 +101,19 @@ pub fn view(body: &str) -> Element<'_, Message> {
     out.into()
 }
 
+/// Plain lines that own their text, for the mail reader.
+pub fn view_owned(body: String) -> Element<'static, Message> {
+    let mut out = column![].spacing(2);
+    for line in body.lines() {
+        out = out.push(if line.trim().is_empty() {
+            Element::from(space().height(8))
+        } else {
+            text(line.to_string()).size(14).into()
+        });
+    }
+    out.into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

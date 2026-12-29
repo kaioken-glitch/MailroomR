@@ -25,6 +25,8 @@ pub struct State {
     picked: BTreeSet<String>,
     broadcast: bool,
     busy: bool,
+    /// A message on its way: group, text, and whether the server has it.
+    sending: Option<(i64, String, bool)>,
     note: String,
     team: Team,
     typed: Option<Instant>,
@@ -79,6 +81,10 @@ fn load(server: &str, token: &str) -> Task<Message> {
     Task::perform(api::groups(server.to_string(), key.clone()), move |r| Message::Chat(Msg::Loaded(key.clone(), r)))
 }
 
+fn self_sending(app: &App, group: i64) -> Option<&(i64, String, bool)> {
+    app.chat.sending.as_ref().filter(|s| s.0 == group)
+}
+
 fn wait() -> Task<Message> {
     let (done, wait) = iced::futures::channel::oneshot::channel();
     std::thread::spawn(move || {
@@ -125,6 +131,10 @@ impl App {
         }
         self.chat.busy = true;
         self.chat.note.clear();
+        if call.is_none() {
+            self.chat.sending = Some((group, body.trim().to_string(), false));
+            self.chat.draft = text_editor::Content::new();
+        }
         let key = token.clone();
         Task::perform(api::post_message(self.server.clone(), token, group, body), move |r| {
             Message::Chat(Msg::Posted(key.clone(), call.clone(), r))
@@ -143,6 +153,9 @@ impl App {
             Msg::Loaded(key, result) if mine(&key) => match result {
                 Ok(groups) => {
                     self.chat.groups = groups;
+                    if self.chat.sending.as_ref().is_some_and(|s| s.2) {
+                        self.chat.sending = None;
+                    }
                     if self.chat.open.is_none() {
                         self.chat.open = self.chat.groups.first().map(|g| g.id);
                         return self.live();
@@ -244,11 +257,23 @@ impl App {
                     Ok(()) => {
                         match call {
                             Some(link) => self.chat.note = api::open_browser(&link).err().unwrap_or_default(),
-                            None => self.chat.draft = text_editor::Content::new(),
+                            None => {
+                                if let Some(s) = &mut self.chat.sending {
+                                    s.2 = true;
+                                }
+                            }
                         }
                         return load(&self.server, &key);
                     }
-                    Err(e) => self.chat.note = e,
+                    Err(e) => {
+                        // Give the text back so nothing typed is lost.
+                        if let Some((_, text, _)) = self.chat.sending.take() {
+                            if self.chat.draft.text().trim().is_empty() {
+                                self.chat.draft = text_editor::Content::with_text(&text);
+                            }
+                        }
+                        self.chat.note = e;
+                    }
                 }
             }
             Msg::OpenLink(link) if link.starts_with("https://") => self.chat.note = api::open_browser(&link).err().unwrap_or_default(),
@@ -379,6 +404,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
                 let who = if mine { "You".into() } else { crate::domain::person(&p.sender) };
                 bubble(mine, who, (!mine).then_some(p.sender.as_str()), &p.time, body)
             });
+        }
+        if let Some((_, body, _)) = self_sending(app, g.id) {
+            posts = posts.push(bubble(true, "You".into(), None, "Sending...", text(body.as_str()).size(14).into()));
         }
         let composer: Element<'_, Message> = if can_post {
             row![

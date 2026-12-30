@@ -144,7 +144,10 @@ pub fn open(db: &Connection, w: &Workspace, me: &Me, id: &str) -> Reply<Vec<u8>>
         .find("SELECT pdf, sha256_before, sha256_after FROM contracts WHERE id=$1 AND workspace=$2 AND (sender=$3 OR recipient=$3)",
             params![id, w.slug, me.mailbox], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .map_err(broken)?;
-    let (pdf, before, after) = found.ok_or((StatusCode::NOT_FOUND, "No such contract"))?;
+    let Some((pdf, before, after)) = found else {
+        // A completed two-party contract, attached to the mail both sides got.
+        return super::agreements::file(db, w, me, id);
+    };
     audit(db, w, id, &me.mailbox, "downloaded", &before, &after)?;
     Ok(pdf)
 }

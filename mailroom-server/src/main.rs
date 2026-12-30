@@ -1,5 +1,6 @@
 //! Sign-in server. Speaks plain HTTP and is meant to sit on loopback behind a TLS proxy.
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
+mod agreements;
 mod chat;
 mod config;
 mod contracts;
@@ -551,6 +552,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/sent", get(personal::sent))
         .route("/contracts", post(contracts::create).layer(axum::extract::DefaultBodyLimit::max(contracts::MAX_PDF + 200_000)))
         .route("/contracts/:id/file", get(contracts::file))
+        .route("/agreements", get(agreements::get_list).post(agreements::post).layer(axum::extract::DefaultBodyLimit::max(contracts::MAX_PDF + 200_000)))
+        .route("/agreements/:id/file", get(agreements::get_file))
+        .route("/agreements/:id/sign", post(agreements::post_sign))
+        .route("/agreements/:id/decline", post(agreements::post_decline))
+        .route("/agreement-check/:sha", get(agreements::get_check))
         .route("/people", get(chat::get_people))
         .route("/groups", get(chat::get_groups).post(chat::post_group))
         .route("/groups/:id", axum::routing::delete(chat::delete_group))

@@ -1,4 +1,5 @@
 pub mod compose;
+pub mod contracts;
 pub mod inbox;
 pub mod members;
 pub mod onboarding;

@@ -588,3 +588,76 @@ fn a_mailroom_address_invites_the_google_account_behind_it() {
     assert!(onboarding::sign_in_address(&db, &c, biz, "nobody@mailroom.com.de".into()).is_err());
     assert_eq!(onboarding::sign_in_address(&db, &c, biz, "x@gmail.com".into()).unwrap(), "x@gmail.com");
 }
+
+fn one_page_pdf() -> Vec<u8> {
+    use lopdf::{dictionary, Document};
+    let mut doc = Document::with_version("1.5");
+    let pages = doc.new_object_id();
+    let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages });
+    doc.objects.insert(pages, dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1,
+        "MediaBox" => vec![0.into(), 0.into(), 595.into(), 842.into()] }.into());
+    let root = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", root);
+    let mut pdf = Vec::new();
+    doc.save_to(&mut pdf).unwrap();
+    pdf
+}
+
+#[test]
+fn two_party_contracts_are_signed_declined_sealed_and_checked() {
+    let toml = "[[workspace]]\nslug = \"biz\"\nname = \"Biz\"\nsign_in = \"gmail\"\nhosts = [\"127.0.0.1\"]\nowners = [\"boss@gmail.com\"]\n";
+    let c = Config::parse(toml).unwrap();
+    let db = test_db();
+    onboarding::setup(&db, &c).unwrap();
+    let w = c.by_host("127.0.0.1").unwrap();
+    for who in ["jane@gmail.com", "other@gmail.com"] {
+        db.execute("INSERT INTO invites VALUES ('biz',$1,'Member')", params![who]).unwrap();
+        db.execute("INSERT INTO memberships(company,email,role,status) VALUES ('biz',$1,'member','active')", params![who]).unwrap();
+    }
+    let person = |e: &str| describe(&db, w, e.into()).unwrap().unwrap();
+    let (boss, jane, other) = (person("boss@gmail.com"), person("jane@gmail.com"), person("other@gmail.com"));
+    let sig = |n: &str| agreements::Signature { full_name: n.into(), title: "Director".into(), consent: true };
+    let pdf = one_page_pdf();
+    let unticked = agreements::Signature { consent: false, ..sig("Boss") };
+    assert!(agreements::create(&db, w, &boss, "jane@gmail.com", "NDA.pdf", unticked, &pdf).is_err());
+    assert!(agreements::create(&db, w, &boss, "boss@gmail.com", "NDA.pdf", sig("Boss"), &pdf).is_err());
+    assert!(agreements::create(&db, w, &boss, "stranger@gmail.com", "NDA.pdf", sig("Boss"), &pdf).is_err());
+    let id = agreements::create(&db, w, &boss, "jane@gmail.com", "NDA.pdf", sig("Boss Owner"), &pdf).unwrap();
+    assert!(id.starts_with("MR-") && id.ends_with("-0001"), "{id}");
+
+    // Only the two parties, and only the co-signer signs.
+    assert!(agreements::file(&db, w, &other, &id).is_err());
+    assert!(agreements::sign(&db, w, &boss, &id, sig("Boss")).is_err());
+    assert!(agreements::list(&db, w, &other).unwrap().is_empty());
+    assert_eq!(agreements::file(&db, w, &jane, &id).unwrap(), pdf);
+    agreements::file(&db, w, &jane, &id).unwrap();
+    agreements::sign(&db, w, &jane, &id, sig("Jane Wanjirũ")).unwrap();
+    assert!(agreements::sign(&db, w, &jane, &id, sig("Jane")).is_err());
+    assert!(agreements::decline(&db, w, &jane, &id, "late").is_err());
+
+    let (a, b) = (agreements::file(&db, w, &boss, &id).unwrap(), agreements::file(&db, w, &jane, &id).unwrap());
+    assert_eq!(a, b);
+    assert!(lopdf::Document::load_mem(&a).unwrap().get_pages().len() >= 2);
+    if let Ok(path) = std::env::var("KEEP_PDF") {
+        std::fs::write(path, &a).unwrap();
+    }
+    // The mail attachment route serves the same bytes.
+    assert_eq!(contracts::open(&db, w, &jane, &id).unwrap(), a);
+    let listed = &agreements::list(&db, w, &boss).unwrap()[0];
+    let actions: Vec<_> = listed.audit.iter().map(|e| e.action.as_str()).collect();
+    assert_eq!(actions, ["created", "signed", "sent", "viewed", "signed", "sealed"]);
+
+    let sha = |d: &[u8]| Sha256::digest(d).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(agreements::check(&db, w, &boss, &sha(&a)).unwrap().result, "sealed");
+    assert_eq!(agreements::check(&db, w, &boss, &sha(&pdf)).unwrap().result, "original");
+    let mut tampered = a.clone();
+    tampered.push(b' ');
+    assert_eq!(agreements::check(&db, w, &boss, &sha(&tampered)).unwrap().result, "none");
+
+    let second = agreements::create(&db, w, &boss, "jane@gmail.com", "SOW.pdf", sig("Boss"), &pdf).unwrap();
+    assert!(agreements::decline(&db, w, &jane, &second, "   ").is_err());
+    agreements::decline(&db, w, &jane, &second, "Wrong rate").unwrap();
+    assert!(agreements::sign(&db, w, &jane, &second, sig("Jane")).is_err());
+    let told = db.one("SELECT COUNT(*) FROM threads WHERE recipient='boss@gmail.com' AND body LIKE '%Wrong rate%'", params![]).unwrap();
+    assert_eq!(told, 1);
+}

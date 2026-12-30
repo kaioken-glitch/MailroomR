@@ -116,3 +116,13 @@ CREATE TABLE IF NOT EXISTS contract_audit(at timestamptz NOT NULL DEFAULT now(),
 CREATE OR REPLACE FUNCTION refuse_change() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'append_only'; END $$;
 DROP TRIGGER IF EXISTS contract_audit_append_only ON contract_audit;
 CREATE TRIGGER contract_audit_append_only BEFORE UPDATE OR DELETE ON contract_audit FOR EACH ROW EXECUTE FUNCTION refuse_change();
+
+-- Two-party contracts. `original` is the upload; `final` is that plus the Certificate of Completion.
+CREATE TABLE IF NOT EXISTS agreements(workspace text NOT NULL, id text NOT NULL, seq bigint NOT NULL, name text NOT NULL,
+  initiator text NOT NULL, cosigner text NOT NULL, status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','completed','declined')),
+  reason text NOT NULL DEFAULT '', created bigint NOT NULL, completed bigint NOT NULL DEFAULT 0,
+  i_name text NOT NULL, i_title text NOT NULL, i_at bigint NOT NULL,
+  c_name text NOT NULL DEFAULT '', c_title text NOT NULL DEFAULT '', c_at bigint NOT NULL DEFAULT 0,
+  sha_original text NOT NULL, sha_final text NOT NULL DEFAULT '', original bytea NOT NULL, final bytea,
+  pages bigint NOT NULL, PRIMARY KEY(workspace,id), UNIQUE(workspace,seq));
+ALTER TABLE mailroom.agreements ENABLE ROW LEVEL SECURITY;

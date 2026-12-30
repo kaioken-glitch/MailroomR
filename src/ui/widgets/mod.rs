@@ -334,13 +334,12 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         nav = nav.push(entry(TAG, Some(label_color(i)), name, count(name), listing(name), Message::List(name)));
     }
 
-    if app.company_workspace() {
-        nav = nav.push(entry(FILE, Some(TEAL), "Contract", count("Contract"), listing("Contract"), Message::List("Contract")));
-    }
-
     nav = nav.push(section("Team", app.team_open, Some(Message::Team)));
     if app.team_open {
         nav = nav.push(entry(USER, None, "Chat & groups", 0, app.screen == Screen::Chat, Message::Go(Screen::Chat)));
+        if app.company_workspace() {
+            nav = nav.push(entry(FILE, None, "Contracts", 0, app.screen == Screen::Contracts, Message::Go(Screen::Contracts)));
+        }
         if !app.personal {
             nav = nav.push(support(MINE, "Assigned to me"));
             nav = nav.push(support(DASHED, "Unassigned"));

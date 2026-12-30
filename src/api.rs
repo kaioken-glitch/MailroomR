@@ -131,7 +131,7 @@ pub fn save(server: &str) {
     }
 }
 
-fn request(method: &str, server: &str, path: &str, token: Option<&str>) -> ureq::Request {
+pub(crate) fn request(method: &str, server: &str, path: &str, token: Option<&str>) -> ureq::Request {
     // One shared agent keeps connections open, so requests skip a new TLS handshake.
     static AGENT: std::sync::LazyLock<ureq::Agent> =
         std::sync::LazyLock::new(|| ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(10)).build());
@@ -142,7 +142,7 @@ fn request(method: &str, server: &str, path: &str, token: Option<&str>) -> ureq:
     }
 }
 
-fn read(r: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
+pub(crate) fn read(r: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
     match r {
         Ok(res) if res.status() == 200 => res.into_string().map_err(|e| e.to_string()),
         Ok(res) => Err(format!("Unexpected reply from the server ({})", res.status())),
@@ -151,11 +151,11 @@ fn read(r: Result<ureq::Response, ureq::Error>) -> Result<String, String> {
     }
 }
 
-fn json(body: String) -> Result<Value, String> {
+pub(crate) fn json(body: String) -> Result<Value, String> {
     ureq::serde_json::from_str(&body).map_err(|_| "Unexpected reply from the server".into())
 }
 
-fn text(v: &Value, key: &str) -> String {
+pub(crate) fn text(v: &Value, key: &str) -> String {
     v[key].as_str().unwrap_or_default().to_string()
 }
 
@@ -212,6 +212,15 @@ pub async fn workspaces(server: String, token: String) -> Result<Vec<Opened>, St
         .collect())
 }
 
+/// A fresh Google authorisation for signing. The server trades the code and checks the account.
+pub async fn google_proof(server: String, email: String) -> Result<crate::agreements::Proof, String> {
+    let (done, wait) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(google_code(&server, "consent%20select_account", &email));
+    });
+    wait.await.map_err(|_| "Google sign-in stopped".to_string())?
+}
+
 /// Opens Google in the browser and waits, off the UI threads, for it to come back.
 pub async fn google(server: String) -> Result<(String, Me), String> {
     let (done, wait) = iced::futures::channel::oneshot::channel();
@@ -226,6 +235,13 @@ fn random() -> String {
 }
 
 fn google_flow(server: &str) -> Result<(String, Me), String> {
+    let proof = google_code(server, "select_account", "")?;
+    let body = ureq::json!({ "code": proof.code, "verifier": proof.verifier, "redirect_uri": proof.redirect_uri });
+    let token = read(request("POST", server, "/auth/google", None).send_json(body))?;
+    signed_in(server, token)
+}
+
+fn google_code(server: &str, prompt: &str, hint: &str) -> Result<crate::agreements::Proof, String> {
     let client_id = read(request("GET", server, "/auth/google", None).call())?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let redirect = format!("http://127.0.0.1:{}", listener.local_addr().map_err(|e| e.to_string())?.port());
@@ -235,12 +251,11 @@ fn google_flow(server: &str) -> Result<(String, Me), String> {
     let encoded = redirect.replace(':', "%3A").replace('/', "%2F");
     open_browser(&format!(
         "https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id={client_id}&redirect_uri={encoded}\
-         &scope=openid%20email&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt=select_account"
+         &scope=openid%20email&state={state}&code_challenge={challenge}&code_challenge_method=S256&prompt={prompt}{hint}",
+        hint = if hint.is_empty() { String::new() } else { format!("&login_hint={}", url::form_urlencoded::byte_serialize(hint.as_bytes()).collect::<String>()) }
     ))?;
     let code = wait_for_code(&listener, &state)?;
-    let body = ureq::json!({ "code": code, "verifier": verifier, "redirect_uri": redirect });
-    let token = read(request("POST", server, "/auth/google", None).send_json(body))?;
-    signed_in(server, token)
+    Ok(crate::agreements::Proof { code, verifier, redirect_uri: redirect })
 }
 
 pub fn open_browser(url: &str) -> Result<(), String> {

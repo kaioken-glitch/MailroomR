@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod accounts;
+mod agreements;
 mod api;
 mod chat;
 mod team;
@@ -15,7 +16,7 @@ mod ui;
 use iced::widget::{row, text_editor};
 use iced::Element;
 use theme::spacing::Spacing;
-use ui::screens::{compose, inbox, members, onboarding, sent, settings, signin, support};
+use ui::screens::{compose, contracts, inbox, members, onboarding, sent, settings, signin, support};
 
 fn main() -> iced::Result {
     iced::application(App::new, App::handle, App::view)
@@ -67,6 +68,7 @@ pub enum Screen {
     Settings,
     Sent,
     Chat,
+    Contracts,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +153,7 @@ pub enum Message {
     Joined,
     OpenItem(Option<Key>),
     Contract(contract::Msg),
+    Agreements(agreements::Msg),
     FileDropped(std::path::PathBuf),
     Download(String),
     Downloaded(Result<String, String>),
@@ -194,6 +197,7 @@ pub struct App {
     /// The company workspace's name; empty in the personal inbox.
     pub company_name: String,
     pub contract: contract::Draft,
+    pub agreements: agreements::State,
     /// Where the last download went, or why it failed.
     pub saved_note: String,
     /// When the account menu opened, and how far the address has scrolled since.
@@ -287,6 +291,7 @@ impl App {
             mail_on: true,
             company_name: String::new(),
             contract: Default::default(),
+            agreements: Default::default(),
             saved_note: String::new(),
             menu_since: None,
             scroll: 0,
@@ -497,6 +502,8 @@ impl App {
                 }
             }
             Message::Chat(msg) => return self.chat_update(msg),
+            Message::Agreements(msg) => return self.agreements_update(msg),
+            Message::Go(Screen::Contracts) => return self.open_contracts(),
             Message::Go(Screen::Chat) => return self.open_chat(),
             Message::Go(Screen::Sent) => {
                 self.update(Message::List("Sent"));
@@ -518,7 +525,8 @@ impl App {
                 let signed_in = self.token.iter().map(|t| accounts::both(&self.server, t));
                 let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::both(&a.server, t)));
                 let checks: Vec<_> = signed_in.chain(parked).collect();
-                return Task::batch(checks).chain(Task::batch([self.check_invitations(), accounts::wait()]));
+                let contracts = if self.screen == Screen::Contracts { self.load_contracts() } else { Task::none() };
+                return Task::batch(checks).chain(Task::batch([contracts, self.check_invitations(), accounts::wait()]));
             }
             Message::Waiting(key, Ok(names)) => match names.into_iter().next() {
                 Some(name) => self.invited = Some((key, name)),
@@ -613,6 +621,7 @@ impl App {
                 self.note_auth.clear();
                 self.screen = Screen::Support;
                 self.chat = Default::default();
+                self.agreements = Default::default();
                 self.joining = me.pending.then(Default::default);
                 let mut first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
                 if me.personal {
@@ -884,6 +893,7 @@ impl App {
             | Message::Threads(..)
             | Message::Poll
             | Message::Chat(_)
+            | Message::Agreements(_)
             | Message::Switch(_)
             | Message::Waiting(..)
             | Message::Join
@@ -988,9 +998,11 @@ impl App {
             Screen::Members => members::view(self),
             Screen::Sent => sent::view(self),
             Screen::Chat => chat::view(self),
+            Screen::Contracts => contracts::view(self),
             Screen::Settings => settings::view(self),
         };
-        let hidden = self.collapsed && matches!(self.screen, Screen::Support | Screen::Sent);
+        let hidden = (self.collapsed && matches!(self.screen, Screen::Support | Screen::Sent))
+            || (self.screen == Screen::Contracts && self.agreements.full);
         let layout = if hidden { row![page] } else { row![ui::widgets::sidebar(self), page] };
         let layout: Element<'_, Message> = layout.into();
         let layout: Element<'_, Message> = match &self.invited {
@@ -1004,7 +1016,10 @@ impl App {
             }
             None => layout,
         };
-        if self.menu {
+        let modal = if self.screen == Screen::Contracts { contracts::modal(self) } else { None };
+        if let Some(modal) = modal {
+            iced::widget::stack![layout, modal].into()
+        } else if self.menu {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {
             layout

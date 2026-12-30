@@ -38,6 +38,7 @@ pub struct Account {
     mail_on: bool,
     company_name: String,
     contract: crate::contract::Draft,
+    agreements: crate::agreements::State,
     pending: Vec<api::Invite>,
     joining: Option<crate::ui::screens::onboarding::Join>,
 }
@@ -131,6 +132,7 @@ impl App {
         swap(&mut self.mail_on, &mut a.mail_on);
         swap(&mut self.company_name, &mut a.company_name);
         swap(&mut self.contract, &mut a.contract);
+        swap(&mut self.agreements, &mut a.agreements);
         swap(&mut self.pending, &mut a.pending);
         swap(&mut self.chat, &mut a.chat);
         swap(&mut self.joining, &mut a.joining);
@@ -138,6 +140,7 @@ impl App {
 
     fn clear_status(&mut self) {
         self.menu = false;
+        self.agreements.close();
         self.sending = false;
         self.send_note.clear();
         self.load_error.clear();

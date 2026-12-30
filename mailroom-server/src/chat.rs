@@ -11,7 +11,18 @@ const POSTS_SHOWN: i64 = 100;
 const POSTS_PER_DAY: i64 = 500;
 
 #[derive(Serialize)]
-pub struct Post { pub id: i64, pub sender: String, pub body: String, pub time: String }
+pub struct Post { pub id: i64, pub sender: String, pub body: String, pub time: String, pub edited: bool, pub deleted: bool, pub reactions: Vec<Reaction> }
+
+#[derive(Serialize)]
+pub struct Reaction { pub emoji: String, pub count: i64, pub mine: bool }
+
+#[derive(Deserialize)]
+pub struct NewReaction { pub emoji: String }
+
+pub const REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
+
+/// Groups this person belongs to here. $1 is the workspace, $2 the mailbox.
+const MINE: &str = "SELECT m.group_id FROM chat_members m JOIN chat_groups g ON g.id=m.group_id WHERE g.workspace=$1 AND m.mailbox=$2";
 
 #[derive(Serialize)]
 pub struct Group { pub id: i64, pub name: String, pub broadcast: bool, pub admin: bool, pub members: Vec<String>, pub posts: Vec<Post> }
@@ -97,18 +108,88 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Group>> {
             |r| Ok(Group { id: r.get(0)?, name: r.get(1)?, broadcast: r.get(2)?, admin: r.get(3)?, members: Vec::new(), posts: Vec::new() }),
         )
         .map_err(broken)?;
+    // A fixed number of queries however many chats there are: each one is a database round trip.
+    let members: Vec<(i64, String)> = db
+        .query(&format!("SELECT group_id, mailbox FROM chat_members WHERE group_id IN ({MINE}) ORDER BY mailbox"),
+            params![w.slug, me.mailbox], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(broken)?;
+    let posts: Vec<(i64, Post)> = db
+        .query(&format!("SELECT group_id, id, sender, body, sent_at, COALESCE(edited,0), COALESCE(deleted,0) FROM
+                 (SELECT p.*, row_number() OVER (PARTITION BY group_id ORDER BY id DESC) AS n FROM chat_posts p
+                  WHERE group_id IN ({MINE})) AS latest WHERE n <= $3 ORDER BY id"),
+            params![w.slug, me.mailbox, POSTS_SHOWN],
+            |r| Ok((r.get(0)?, Post { id: r.get(1)?, sender: r.get(2)?, body: r.get(3)?, time: r.get(4)?, edited: r.get(5)?, deleted: r.get(6)?, reactions: Vec::new() })))
+        .map_err(broken)?;
+    let reactions: Vec<(i64, Reaction)> = db
+        .query(&format!("SELECT r.post_id, r.emoji, COUNT(*), MAX(CASE WHEN r.mailbox=$2 THEN 1 ELSE 0 END)::bigint
+                 FROM chat_reactions r JOIN chat_posts p ON p.id=r.post_id WHERE p.group_id IN ({MINE})
+                 GROUP BY r.post_id, r.emoji ORDER BY r.post_id, r.emoji"),
+            params![w.slug, me.mailbox],
+            |r| Ok((r.get(0)?, Reaction { emoji: r.get(1)?, count: r.get(2)?, mine: r.get(3)? })))
+        .map_err(broken)?;
     for g in &mut groups {
-        g.members = db.query("SELECT mailbox FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![g.id], |r| r.get(0)).map_err(broken)?;
-        g.posts = db
-            .query(
-                "SELECT id, sender, body, sent_at FROM
-                 (SELECT * FROM chat_posts WHERE group_id=$1 ORDER BY id DESC LIMIT $2) AS latest ORDER BY id",
-                params![g.id, POSTS_SHOWN],
-                |r| Ok(Post { id: r.get(0)?, sender: r.get(1)?, body: r.get(2)?, time: r.get(3)? }),
-            )
-            .map_err(broken)?;
+        g.members = members.iter().filter(|m| m.0 == g.id).map(|m| m.1.clone()).collect();
+    }
+    let mut by_post: std::collections::HashMap<i64, Vec<Reaction>> = Default::default();
+    for (post, reaction) in reactions {
+        by_post.entry(post).or_default().push(reaction);
+    }
+    for (group, mut post) in posts {
+        post.reactions = by_post.remove(&post.id).unwrap_or_default();
+        if let Some(g) = groups.iter_mut().find(|g| g.id == group) {
+            g.posts.push(post);
+        }
     }
     Ok(groups)
+}
+
+/// The sender of a message that is still there, if this person can read it.
+fn sender_of(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64) -> Reply<String> {
+    insider(w, me)?;
+    db.find(&format!("SELECT sender FROM chat_posts WHERE group_id=$3 AND id=$4 AND COALESCE(deleted,0)=0 AND group_id IN ({MINE})"),
+        params![w.slug, me.mailbox, group, post], |r| r.get(0))
+        .map_err(broken)?
+        .ok_or((StatusCode::NOT_FOUND, "No such message"))
+}
+
+fn own(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64) -> Reply<()> {
+    if sender_of(db, w, me, group, post)? != me.mailbox {
+        return Err((StatusCode::FORBIDDEN, "You can only change your own messages"));
+    }
+    Ok(())
+}
+
+pub fn edit(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64, body: &str) -> Reply<()> {
+    own(db, w, me, group, post)?;
+    let body = body.trim();
+    if body.is_empty() || body.chars().count() > 4000 {
+        return Err((StatusCode::BAD_REQUEST, "Write up to 4,000 characters"));
+    }
+    db.execute("UPDATE chat_posts SET body=$1, edited=1 WHERE id=$2", params![body, post]).map_err(broken)?;
+    Ok(())
+}
+
+/// Unsend: the text and reactions are erased for everyone, and a placeholder stays.
+pub fn unsend(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64) -> Reply<()> {
+    own(db, w, me, group, post)?;
+    db.execute("UPDATE chat_posts SET body='', deleted=1 WHERE id=$1", params![post]).map_err(broken)?;
+    db.execute("DELETE FROM chat_reactions WHERE post_id=$1", params![post]).map_err(broken)?;
+    Ok(())
+}
+
+/// Adds the reaction, or removes it if this person already gave it.
+pub fn react(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64, emoji: &str) -> Reply<()> {
+    sender_of(db, w, me, group, post)?;
+    if !REACTIONS.contains(&emoji) {
+        return Err((StatusCode::BAD_REQUEST, "Unknown reaction"));
+    }
+    let had: Option<i64> = db
+        .find("DELETE FROM chat_reactions WHERE post_id=$1 AND mailbox=$2 AND emoji=$3 RETURNING post_id", params![post, me.mailbox, emoji], |r| r.get(0))
+        .map_err(broken)?;
+    if had.is_none() {
+        db.execute("INSERT INTO chat_reactions VALUES ($1,$2,$3) ON CONFLICT DO NOTHING", params![post, me.mailbox, emoji]).map_err(broken)?;
+    }
+    Ok(())
 }
 
 pub fn post(db: &Connection, w: &Workspace, me: &Me, group: i64, body: &str) -> Reply<()> {
@@ -158,4 +239,28 @@ pub async fn post_message(State(app): Shared, h: HeaderMap, Path(id): Path<i64>,
     let me = session(&db, w, &h)?;
     post(&db, w, &me, id, &new.body)?;
     Ok("sent".into())
+}
+
+pub async fn patch_message(State(app): Shared, h: HeaderMap, Path((id, post)): Path<(i64, i64)>, Json(new): Json<NewPost>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    edit(&db, w, &me, id, post, &new.body)?;
+    Ok("done".into())
+}
+
+pub async fn delete_message(State(app): Shared, h: HeaderMap, Path((id, post)): Path<(i64, i64)>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    unsend(&db, w, &me, id, post)?;
+    Ok("done".into())
+}
+
+pub async fn post_reaction(State(app): Shared, h: HeaderMap, Path((id, post)): Path<(i64, i64)>, Json(new): Json<NewReaction>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    react(&db, w, &me, id, post, &new.emoji)?;
+    Ok("done".into())
 }

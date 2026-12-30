@@ -55,7 +55,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             .align_y(Center);
             let preview = row![
                 bold(m.subject.as_str()).size(13).wrapping(text::Wrapping::None),
-                text(m.body.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None)
+                text(crate::links::from_body(&m.body, &[]).0.replace('\n', " ")).size(13).color(muted()).wrapping(text::Wrapping::None)
             ]
             .spacing(8);
             let line = row![dot, orb(&m.from, 34), column![head, container(preview).width(Fill).clip(true)].spacing(4)]

@@ -553,6 +553,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/people", get(chat::get_people))
         .route("/groups", get(chat::get_groups).post(chat::post_group))
         .route("/groups/:id/messages", post(chat::post_message))
+        .route("/groups/:id/messages/:post", axum::routing::patch(chat::patch_message).delete(chat::delete_message))
+        .route("/groups/:id/messages/:post/reactions", post(chat::post_reaction))
         .route("/groups/:id/presence", post(team::post_presence))
         .route("/groups/:id/folders", get(team::get_items).post(team::post_item))
         .route("/groups/:id/folders/:item", axum::routing::delete(team::delete_item))

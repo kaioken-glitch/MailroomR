@@ -71,6 +71,7 @@ pub enum Screen {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    ToggleLinks(String),
     ConfirmLink(String),
     OpenLink(String),
     CopyText(String),
@@ -162,6 +163,7 @@ pub enum Message {
 
 pub struct App {
     pub confirm_link: Option<String>,
+    pub show_links: Option<String>,
     pub settings_search: String,
     pub workspace: String,
     pub compact: bool,
@@ -293,6 +295,7 @@ impl App {
             screen: Screen::SignIn,
             spacing: Spacing::DEFAULT,
             confirm_link: None,
+            show_links: None,
             mail: Vec::new(),
             selected: 0,
             unread_only: false,
@@ -451,6 +454,9 @@ impl App {
                 }
             }
             Message::Send if !self.note => return self.submit(true),
+            Message::ToggleLinks(key) => {
+                self.show_links = if self.show_links.as_ref() == Some(&key) { None } else { Some(key) };
+            }
             Message::ConfirmLink(url) => self.confirm_link = Some(url),
             Message::OpenLink(url) => {
                 self.confirm_link = None;
@@ -930,7 +936,7 @@ impl App {
             Message::SaveDraft => self.saved = true,
             Message::InviteEmail(v) => self.invite = v,
             Message::Notify(e, c, v) => self.notify[e][c] = v,
-            Message::ConfirmLink(_) | Message::OpenLink(_) | Message::CopyText(_) => {}
+            Message::ToggleLinks(_) | Message::ConfirmLink(_) | Message::OpenLink(_) | Message::CopyText(_) => {}
         }
     }
 

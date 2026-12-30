@@ -97,30 +97,66 @@ fn find_otp(text: &str) -> Option<String> {
     })
 }
 
-/// Splits a stored body into the text to show and its links. A line "Label <url>"
-/// (how the server keeps HTML links) becomes a link only; bare URLs stay in the text too.
+/// Images and open-tracking pixels are not links a reader would follow.
+fn is_asset(url: &str) -> bool {
+    let path = url.split(['?', '#']).next().unwrap_or("").to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", "/wf/open"].iter().any(|end| path.ends_with(end))
+}
+
+fn is_web(word: &str) -> bool {
+    word.starts_with("http://") || word.starts_with("https://")
+}
+
+/// Splits a stored body into readable text (no URLs) and its links.
 pub fn from_body(body: &str, trusted: &[&str]) -> (String, Vec<Link>) {
-    let (mut shown, mut found) = (vec![], vec![]);
+    let (mut shown, mut kept, mut bare): (Vec<String>, Vec<Link>, Vec<Link>) = (vec![], vec![], vec![]);
     for line in body.lines() {
-        let kept = line.trim().strip_suffix('>').and_then(|l| l.rsplit_once('<'))
-            .filter(|(_, u)| u.starts_with("http://") || u.starts_with("https://"));
-        if let Some((label, url)) = kept {
-            found.extend(classify(url, label, trusted));
+        // "Label <url>" is how the server keeps HTML links.
+        let html = line.trim().strip_suffix('>').and_then(|l| l.rsplit_once('<')).filter(|(_, u)| is_web(u));
+        if let Some((label, url)) = html {
+            if !is_asset(url) {
+                kept.extend(classify(url, label, trusted));
+            }
             continue;
         }
-        shown.push(line);
-        for w in line.split_whitespace() {
-            let w = w.trim_matches(|c| "<>()[]\"'".contains(c)).trim_end_matches(['.', ',']);
-            if w.starts_with("http://") || w.starts_with("https://") {
-                found.extend(classify(w, "", trusted));
+        let (mut words, mut urls) = (vec![], vec![]);
+        for word in line.split_whitespace() {
+            if !word.contains("http://") && !word.contains("https://") {
+                words.push(word);
+                continue;
+            }
+            // Plain-text mail writes "[image-url]link-url" with no space between.
+            for part in word.split(['<', '>', '(', ')', '[', ']', '"']) {
+                let part = part.trim_end_matches(['.', ',']);
+                if is_web(part) && !is_asset(part) {
+                    urls.push(part);
+                }
             }
         }
+        let had_url = line.contains("http://") || line.contains("https://");
+        let rest = words.join(" ");
+        // Name a bare link after the words beside it, or the short line above it.
+        let near = if rest.is_empty() { shown.iter().rev().find(|l| !l.is_empty()).cloned().unwrap_or_default() } else { rest.clone() };
+        for url in urls {
+            if let Some(mut link) = classify(url, "", trusted) {
+                if near.chars().count() <= 40 {
+                    let low = near.to_lowercase();
+                    link.is_setup_link |= !low.contains("unsubscribe") && SETUP.iter().any(|k| low.contains(k));
+                    link.label = near.clone();
+                }
+                bare.push(link);
+            }
+        }
+        let blank_again = rest.is_empty() && shown.last().is_none_or(|l| l.is_empty());
+        if !(had_url && rest.is_empty()) && !blank_again {
+            shown.push(if had_url { rest } else { line.to_string() });
+        }
     }
-    // Labelled lines first, so a URL keeps its label and any mismatch warning.
-    found.sort_by_key(|l| l.label.is_empty());
+    // HTML links first, so a URL keeps its real label and any mismatch warning.
+    kept.append(&mut bare);
     let mut seen = HashSet::new();
-    found.retain(|l| seen.insert(l.url.clone()));
-    (shown.join("\n"), found)
+    kept.retain(|l| seen.insert(l.url.clone()));
+    (shown.join("\n").trim().to_string(), kept)
 }
 
 pub fn otp(body: &str) -> Option<String> { find_otp(body) }
@@ -154,5 +190,13 @@ mod tests {
         assert_eq!((links.len(), links[0].label.as_str()), (1, "Activate"));
         assert!(!text.contains("Activate"));
         assert_eq!(otp(&text).as_deref(), Some("482913"));
+    }
+    #[test]
+    fn hides_urls_and_images() {
+        let body = "Sign in\n[https://x.example/a.png]https://x.example/click?u=1\n\n\nBye\n[https://x.example/wf/open?u=2]";
+        let (text, links) = from_body(body, OURS);
+        assert_eq!(text, "Sign in\n\nBye");
+        assert_eq!(links.len(), 1);
+        assert!(links[0].is_setup_link);
     }
 }

@@ -315,6 +315,12 @@ pub async fn revoke(server: String, token: String, email: String) -> Result<Vec<
 
 #[derive(Debug, Clone)]
 pub struct Post {
+    /// 0 from a server without message actions.
+    pub id: i64,
+    pub edited: bool,
+    pub deleted: bool,
+    /// Emoji, how many, and whether one is mine.
+    pub reactions: Vec<(String, i64, bool)>,
     pub sender: String,
     pub body: String,
     pub time: String,
@@ -341,7 +347,14 @@ pub async fn groups(server: String, token: String) -> Result<Vec<Group>, String>
             broadcast: g["broadcast"].as_bool().unwrap_or(false),
             admin: g["admin"].as_bool().unwrap_or(false),
             members: items(&g["members"]).iter().filter_map(|m| m.as_str().map(str::to_string)).collect(),
-            posts: items(&g["posts"]).iter().map(|p| Post { sender: text(p, "sender"), body: text(p, "body"), time: text(p, "time") }).collect(),
+            posts: items(&g["posts"]).iter().map(|p| Post {
+                id: p["id"].as_i64().unwrap_or(0),
+                edited: p["edited"].as_bool().unwrap_or(false),
+                deleted: p["deleted"].as_bool().unwrap_or(false),
+                reactions: items(&p["reactions"]).iter()
+                    .map(|r| (text(r, "emoji"), r["count"].as_i64().unwrap_or(0), r["mine"].as_bool().unwrap_or(false)))
+                    .collect(),
+                sender: text(p, "sender"), body: text(p, "body"), time: text(p, "time") }).collect(),
         })
         .collect())
 }
@@ -361,6 +374,11 @@ pub async fn create_group(server: String, token: String, name: String, members: 
 pub async fn post_message(server: String, token: String, group: i64, body: String) -> Result<(), String> {
     let path = format!("/groups/{group}/messages");
     read(request("POST", &server, &path, Some(&token)).send_json(ureq::json!({ "body": body }))).map(|_| ())
+}
+
+/// Edit ("PATCH"), unsend ("DELETE") or react ("POST" to /reactions).
+pub async fn message_action(server: String, token: String, method: &'static str, path: String, body: ureq::serde_json::Value) -> Result<(), String> {
+    read(request(method, &server, &path, Some(&token)).send_json(body)).map(|_| ())
 }
 
 #[derive(Debug, Clone)]

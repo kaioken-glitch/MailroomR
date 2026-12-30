@@ -15,6 +15,10 @@ CREATE TABLE IF NOT EXISTS sent(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY K
 CREATE TABLE IF NOT EXISTS chat_groups(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, workspace text, name text, broadcast bigint);
 CREATE TABLE IF NOT EXISTS chat_members(group_id bigint, mailbox text, admin bigint, PRIMARY KEY(group_id,mailbox));
 CREATE TABLE IF NOT EXISTS chat_posts(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, group_id bigint, sender text, body text, sent_at text);
+ALTER TABLE chat_posts ADD COLUMN IF NOT EXISTS edited bigint;
+ALTER TABLE chat_posts ADD COLUMN IF NOT EXISTS deleted bigint;
+CREATE INDEX IF NOT EXISTS chat_posts_group ON chat_posts(group_id, id);
+CREATE TABLE IF NOT EXISTS chat_reactions(post_id bigint, mailbox text, emoji text, PRIMARY KEY(post_id,mailbox,emoji));
 CREATE TABLE IF NOT EXISTS presence(group_id bigint, mailbox text, seen bigint, typing bigint, status text, PRIMARY KEY(group_id,mailbox));
 CREATE TABLE IF NOT EXISTS folder_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, group_id bigint, parent bigint, name text, link text, added_by text, added_at text);
 

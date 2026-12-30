@@ -108,7 +108,7 @@ pub fn view_owned(body: String) -> Element<'static, Message> {
         out = out.push(if line.trim().is_empty() {
             Element::from(space().height(8))
         } else {
-            text(line.to_string()).size(14).into()
+            text(line.to_string()).size(14).wrapping(text::Wrapping::WordOrGlyph).into()
         });
     }
     out.into()

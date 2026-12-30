@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 const CALL_BASE: &str = "https://meet.jit.si/mailroom-";
 const VOICE_ONLY: &str = "#config.startWithVideoMuted=true";
+/// The server accepts only these.
+const REACTIONS: [&str; 4] = ["👍", "❤️", "😂", "🎉"];
 
 #[derive(Default)]
 pub struct State {
@@ -28,6 +30,10 @@ pub struct State {
     /// A message on its way: group, text, and whether the server has it.
     sending: Option<(i64, String, bool)>,
     note: String,
+    /// The message whose actions are showing, being edited, or awaiting an unsend confirmation.
+    menu: Option<i64>,
+    editing: Option<i64>,
+    unsending: Option<i64>,
     team: Team,
     typed: Option<Instant>,
 }
@@ -39,6 +45,12 @@ pub enum Msg {
     Open(i64),
     Draft(text_editor::Action),
     Send,
+    Menu(i64),
+    Edit(i64),
+    CancelEdit,
+    Unsend(i64),
+    React(i64, &'static str),
+    Acted(String, Result<(), String>),
     /// Account, call link to open, result.
     Posted(String, Option<String>, Result<(), String>),
     New,
@@ -74,6 +86,58 @@ fn call_link(body: &str) -> Option<&str> {
     let room = link.strip_prefix(CALL_BASE)?;
     let room = room.strip_suffix(VOICE_ONLY).unwrap_or(room);
     (!room.is_empty() && room.chars().all(|c| c.is_ascii_alphanumeric())).then_some(link)
+}
+
+/// One line for the chat list. Call messages show their kind, not the room address.
+fn preview(body: &str) -> String {
+    match call_link(body).and_then(|_| body.split_once(": ")) {
+        Some((kind, _)) => kind.to_string(),
+        None => body.split_whitespace().collect::<Vec<_>>().join(" "),
+    }
+}
+
+fn iced_json(fields: &[(&str, &str)]) -> ureq::serde_json::Value {
+    ureq::serde_json::Value::Object(fields.iter().map(|(k, v)| (k.to_string(), (*v).into())).collect())
+}
+
+/// A message with its reactions and, when opened, what can be done with it.
+fn message<'a>(chat: &State, p: &'a api::Post, mine: bool, body: Element<'a, Message>) -> Element<'a, Message> {
+    if p.deleted {
+        return text("Message deleted").size(13).color(muted()).into();
+    }
+    let chip = |label: String, on: bool, msg: Msg| {
+        button(text(label).size(12).shaping(text::Shaping::Advanced)).padding([3, 8]).style(soft(on)).on_press(Message::Chat(msg))
+    };
+    let mut out = column![body].spacing(6);
+    if p.id == 0 {
+        return out.into();
+    }
+    let mut under = row![].spacing(4).align_y(Center);
+    for (emoji, count, own) in &p.reactions {
+        if let Some(known) = REACTIONS.iter().find(|e| **e == emoji.as_str()) {
+            under = under.push(chip(format!("{emoji} {count}"), *own, Msg::React(p.id, known)));
+        }
+    }
+    if p.edited {
+        under = under.push(text("edited").size(11).color(muted()));
+    }
+    out = out.push(under.push(chip("•••".into(), false, Msg::Menu(p.id))));
+    if chat.menu == Some(p.id) {
+        let mut actions = row![].spacing(4);
+        for emoji in REACTIONS {
+            actions = actions.push(chip(emoji.to_string(), false, Msg::React(p.id, emoji)));
+        }
+        out = out.push(actions);
+        if mine {
+            let label = if chat.unsending == Some(p.id) { "Confirm unsend" } else { "Unsend" };
+            let mut own = row![].spacing(4);
+            if call_link(&p.body).is_none() {
+                own = own.push(chip("Edit".into(), false, Msg::Edit(p.id)));
+            }
+            out = out.push(own.push(chip(label.into(), false, Msg::Unsend(p.id))));
+        }
+    }
+    out.into()
 }
 
 fn load(server: &str, token: &str) -> Task<Message> {
@@ -141,6 +205,20 @@ impl App {
         })
     }
 
+    fn open_post(&mut self, post: i64) -> Option<&mut api::Post> {
+        let open = self.chat.open;
+        self.chat.groups.iter_mut().find(|g| Some(g.id) == open)?.posts.iter_mut().find(|p| p.id == post)
+    }
+
+    fn act(&self, method: &'static str, tail: String, body: ureq::serde_json::Value) -> Task<Message> {
+        let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+        let key = token.clone();
+        let path = format!("/groups/{group}/messages/{tail}");
+        Task::perform(api::message_action(self.server.clone(), token, method, path, body), move |r| {
+            Message::Chat(Msg::Acted(key.clone(), r))
+        })
+    }
+
     pub fn chat_update(&mut self, msg: Msg) -> Task<Message> {
         // Answers that belong to another account are dropped.
         let mine = |key: &String| self.token.as_ref() == Some(key);
@@ -166,6 +244,7 @@ impl App {
             Msg::Open(id) => {
                 self.chat.open = Some(id);
                 self.chat.creating = false;
+                (self.chat.menu, self.chat.editing, self.chat.unsending) = (None, None, None);
                 self.chat.draft = text_editor::Content::new();
                 self.chat.note.clear();
                 self.chat.typed = None;
@@ -244,7 +323,69 @@ impl App {
                 }
             }
             Msg::Changed(..) => {}
-            Msg::Send => return self.post(self.chat.draft.text(), None),
+            Msg::Send => {
+                let Some(post) = self.chat.editing else { return self.post(self.chat.draft.text(), None) };
+                let body = self.chat.draft.text().trim().to_string();
+                if body.is_empty() {
+                    return Task::none();
+                }
+                self.chat.editing = None;
+                self.chat.draft = text_editor::Content::new();
+                if let Some(p) = self.open_post(post) {
+                    (p.body, p.edited) = (body.clone(), true);
+                }
+                return self.act("PATCH", format!("{post}"), iced_json(&[("body", &body)]));
+            }
+            Msg::Menu(post) => {
+                self.chat.menu = (self.chat.menu != Some(post)).then_some(post);
+                self.chat.unsending = None;
+            }
+            Msg::Edit(post) => {
+                if let Some(body) = self.open_post(post).map(|p| p.body.clone()) {
+                    self.chat.draft = text_editor::Content::with_text(&body);
+                    self.chat.editing = Some(post);
+                    self.chat.menu = None;
+                }
+            }
+            Msg::CancelEdit => {
+                self.chat.editing = None;
+                self.chat.draft = text_editor::Content::new();
+            }
+            Msg::Unsend(post) => {
+                // The first press asks, the second one does it.
+                if self.chat.unsending != Some(post) {
+                    self.chat.unsending = Some(post);
+                    return Task::none();
+                }
+                (self.chat.unsending, self.chat.menu) = (None, None);
+                if let Some(p) = self.open_post(post) {
+                    p.deleted = true;
+                    p.reactions.clear();
+                }
+                return self.act("DELETE", format!("{post}"), iced_json(&[]));
+            }
+            Msg::React(post, emoji) => {
+                self.chat.menu = None;
+                if let Some(p) = self.open_post(post) {
+                    match p.reactions.iter_mut().find(|r| r.0 == emoji) {
+                        Some(r) => {
+                            r.1 += if r.2 { -1 } else { 1 };
+                            r.2 = !r.2;
+                        }
+                        None => p.reactions.push((emoji.to_string(), 1, true)),
+                    }
+                    p.reactions.retain(|r| r.1 > 0);
+                }
+                return self.act("POST", format!("{post}/reactions"), iced_json(&[("emoji", emoji)]));
+            }
+            // Reload either way, so a refused change is undone on screen.
+            Msg::Acted(key, result) if mine(&key) => {
+                if let Err(e) = result {
+                    self.chat.note = e;
+                }
+                return load(&self.server, &key);
+            }
+            Msg::Acted(..) => {}
             Msg::Call(video) => {
                 let room: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
                 let (kind, options) = if video { ("Video", "") } else { ("Voice", VOICE_ONLY) };
@@ -348,7 +489,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::Chat(Msg::New));
     let mut list = column![].spacing(4);
     for g in &chat.groups {
-        let last = g.posts.last().map_or_else(|| "No messages yet".to_string(), |p| p.body.split_whitespace().collect::<Vec<_>>().join(" "));
+        let last = g.posts.last().map_or_else(|| "No messages yet".to_string(), |p| if p.deleted { "Message deleted".to_string() } else { preview(&p.body) });
         let name = title(app, g);
         let lines = column![
             row![bold(name).size(13).color(ink()), space::horizontal(), text(if g.broadcast { "Broadcast" } else { "" }).size(11).color(TEAL)],
@@ -402,7 +543,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             posts = posts.push({
                 let mine = p.sender == app.mailbox;
                 let who = if mine { "You".into() } else { crate::domain::person(&p.sender) };
-                bubble(mine, who, (!mine).then_some(p.sender.as_str()), &p.time, body)
+                bubble(mine, who, (!mine).then_some(p.sender.as_str()), &p.time, message(chat, p, mine, body))
             });
         }
         if let Some((_, body, _)) = self_sending(app, g.id) {
@@ -437,7 +578,14 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             column![
                 scrollable(container(posts).padding([16, 24])).height(Fill).anchor_bottom(),
-                column![text(&chat.note).size(12).color(muted()), composer].spacing(4).padding(16),
+                {
+                    let mut bottom = column![text(&chat.note).size(12).color(muted())].spacing(4).padding(16);
+                    if chat.editing.is_some() {
+                        let cancel = button(text("Cancel").size(12)).padding([3, 8]).style(soft(false)).on_press(Message::Chat(Msg::CancelEdit));
+                        bottom = bottom.push(row![text("Editing message").size(12).color(TEAL), cancel].spacing(8).align_y(Center));
+                    }
+                    bottom.push(composer)
+                },
             ]
             .into()
         };

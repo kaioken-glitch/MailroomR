@@ -520,3 +520,28 @@ fn resend_mail_is_split_by_our_recipients() {
     assert_eq!(copies[0].original_recipient, "ann@mailroom.com.de");
     assert_eq!((copies[0].from_full.email.as_str(), copies[0].from_full.name.as_str()), ("jane@example.com", "Jane Doe"));
 }
+
+#[test]
+fn messages_change_only_as_allowed() {
+    let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
+    let w = c.by_host("acme.mail.example").unwrap();
+    let db = test_db();
+    let account = |email: &str| {
+        let mailbox = personal::mailbox(&db, w, email).unwrap();
+        Me { workspace: w.slug.clone(), email: email.into(), role: "Member", external: true, mailbox, personal: true, pending: false, mail: true, name: String::new() }
+    };
+    let (ann, bob, eve) = (account("ann@gmail.com"), account("bob@gmail.com"), account("eve@gmail.com"));
+    let id = chat::create(&db, w, &ann, chat::NewGroup { name: String::new(), members: vec![bob.mailbox.clone()], broadcast: false }).unwrap();
+    chat::post(&db, w, &ann, id, "hello").unwrap();
+    let post = chat::list(&db, w, &ann).unwrap()[0].posts[0].id;
+    assert!(chat::edit(&db, w, &bob, id, post, "no").is_err());
+    assert!(chat::unsend(&db, w, &bob, id, post).is_err());
+    assert!(chat::react(&db, w, &eve, id, post, "👍").is_err());
+    chat::edit(&db, w, &ann, id, post, "hi").unwrap();
+    chat::react(&db, w, &bob, id, post, "👍").unwrap();
+    let seen = &chat::list(&db, w, &bob).unwrap()[0].posts[0];
+    assert!(seen.edited && seen.body == "hi" && seen.reactions[0].mine && seen.reactions[0].count == 1);
+    chat::unsend(&db, w, &ann, id, post).unwrap();
+    let gone = &chat::list(&db, w, &bob).unwrap()[0].posts[0];
+    assert!(gone.deleted && gone.body.is_empty() && gone.reactions.is_empty());
+}

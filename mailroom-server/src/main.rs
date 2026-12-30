@@ -452,10 +452,11 @@ async fn invites(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<Invite>>> {
 async fn invite(State(app): Shared, h: HeaderMap, Json(new): Json<NewInvite>) -> Reply<Json<Vec<Invite>>> {
     let w = workspace(&app.config, &h)?;
     // The database lock is released before the email goes out.
-    let email = normalize(&new.email).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
+    let mut email = normalize(&new.email).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
     let (rows, mail) = {
     let db = app.db.lock().unwrap();
     let me = manager(&db, w, &h)?;
+    email = onboarding::sign_in_address(&db, &app.config, w, email)?;
     if free_mail(&email) && !w.allow_free_mail {
         return Err((StatusCode::BAD_REQUEST, "Free mail addresses are blocked for this workspace"));
     }

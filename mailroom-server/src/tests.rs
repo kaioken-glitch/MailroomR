@@ -575,3 +575,16 @@ fn chat_management_follows_workspace_rank() {
     assert!(may.add && may.delete && may.removable.contains(&ann.mailbox));
     chat::disband(&db, w, &boss, id).unwrap();
 }
+
+#[test]
+fn a_mailroom_address_invites_the_google_account_behind_it() {
+    let toml = "[[workspace]]\nslug = \"home\"\nhosts = [\"127.0.0.1\"]\ndomain = \"mailroom.com.de\"\nowners = [\"a@mailroom.com.de\"]\npersonal = true\nopen_signup = true\nallow_free_mail = true\n[[workspace]]\nslug = \"biz\"\nname = \"Biz\"\nsign_in = \"gmail\"\nhosts = []\nowners = [\"boss@gmail.com\"]\n";
+    let c = Config::parse(toml).unwrap();
+    let db = test_db();
+    let home = c.by_host("127.0.0.1").unwrap();
+    let biz = c.workspaces.iter().find(|w| w.slug == "biz").unwrap();
+    let mailbox = personal::mailbox(&db, home, "hero@gmail.com").unwrap();
+    assert_eq!(onboarding::sign_in_address(&db, &c, biz, mailbox).unwrap(), "hero@gmail.com");
+    assert!(onboarding::sign_in_address(&db, &c, biz, "nobody@mailroom.com.de".into()).is_err());
+    assert_eq!(onboarding::sign_in_address(&db, &c, biz, "x@gmail.com".into()).unwrap(), "x@gmail.com");
+}

@@ -35,6 +35,11 @@ pub struct State {
     editing: Option<i64>,
     unsending: Option<i64>,
     /// The member list is open; who is being typed in; whether delete was pressed once.
+    /// Changes not yet confirmed, and a count that marks older refreshes as out of date.
+    acting: u32,
+    version: u64,
+    /// When the refresh still in flight began.
+    loading: Option<Instant>,
     roster: bool,
     adding: String,
     deleting: bool,
@@ -45,7 +50,7 @@ pub struct State {
 #[derive(Debug, Clone)]
 pub enum Msg {
     Tick,
-    Loaded(String, Result<Vec<api::Group>, String>),
+    Loaded(String, u64, Result<Vec<api::Group>, String>),
     Open(i64),
     Draft(text_editor::Action),
     Send,
@@ -111,9 +116,6 @@ fn iced_json(fields: &[(&str, &str)]) -> ureq::serde_json::Value {
 
 /// A message with its reactions and, when opened, what can be done with it.
 fn message<'a>(chat: &State, p: &'a api::Post, mine: bool, body: Element<'a, Message>) -> Element<'a, Message> {
-    if p.deleted {
-        return text("Message deleted").size(13).color(muted()).into();
-    }
     let chip = |label: String, on: bool, msg: Msg| {
         button(text(label).size(12).shaping(text::Shaping::Advanced)).padding([3, 8]).style(soft(on)).on_press(Message::Chat(msg))
     };
@@ -130,7 +132,9 @@ fn message<'a>(chat: &State, p: &'a api::Post, mine: bool, body: Element<'a, Mes
     if p.edited {
         under = under.push(text("edited").size(11).color(muted()));
     }
-    out = out.push(under.push(chip("•••".into(), false, Msg::Menu(p.id))));
+    if p.edited || !p.reactions.is_empty() {
+        out = out.push(under);
+    }
     if chat.menu == Some(p.id) {
         let mut actions = row![].spacing(4);
         for emoji in REACTIONS {
@@ -146,12 +150,13 @@ fn message<'a>(chat: &State, p: &'a api::Post, mine: bool, body: Element<'a, Mes
             out = out.push(own.push(chip(label.into(), false, Msg::Unsend(p.id))));
         }
     }
-    out.into()
+    // Right-click opens and closes the actions, so messages carry no extra buttons.
+    iced::widget::mouse_area(out).on_right_press(Message::Chat(Msg::Menu(p.id))).into()
 }
 
-fn load(server: &str, token: &str) -> Task<Message> {
+fn load(server: &str, token: &str, version: u64) -> Task<Message> {
     let key = token.to_string();
-    Task::perform(api::groups(server.to_string(), key.clone()), move |r| Message::Chat(Msg::Loaded(key.clone(), r)))
+    Task::perform(api::groups(server.to_string(), key.clone()), move |r| Message::Chat(Msg::Loaded(key.clone(), version, r)))
 }
 
 fn self_sending(app: &App, group: i64) -> Option<&(i64, String, bool)> {
@@ -188,7 +193,7 @@ impl App {
         self.screen = Screen::Chat;
         self.chat.note.clear();
         let Some(token) = self.token.clone() else { return Task::none() };
-        let first = load(&self.server, &token);
+        let first = load(&self.server, &token, self.chat.version);
         // One timer, which stops by itself once the page is left.
         if std::mem::replace(&mut self.chat_polling, true) {
             first
@@ -219,18 +224,20 @@ impl App {
         self.chat.groups.iter_mut().find(|g| Some(g.id) == open)?.posts.iter_mut().find(|p| p.id == post)
     }
 
-    fn act(&self, method: &'static str, tail: String, body: ureq::serde_json::Value) -> Task<Message> {
+    fn act(&mut self, method: &'static str, tail: String, body: ureq::serde_json::Value) -> Task<Message> {
         let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
         let key = token.clone();
+        self.chat.acting += 1;
         let path = format!("/groups/{group}/messages/{tail}");
         Task::perform(api::message_action(self.server.clone(), token, method, path, body), move |r| {
             Message::Chat(Msg::Acted(key.clone(), r))
         })
     }
 
-    fn manage(&self, method: &'static str, tail: &str, body: ureq::serde_json::Value) -> Task<Message> {
+    fn manage(&mut self, method: &'static str, tail: &str, body: ureq::serde_json::Value) -> Task<Message> {
         let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
         let key = token.clone();
+        self.chat.acting += 1;
         Task::perform(api::message_action(self.server.clone(), token, method, format!("/groups/{group}{tail}"), body), move |r| {
             Message::Chat(Msg::Acted(key.clone(), r))
         })
@@ -248,11 +255,20 @@ impl App {
         match msg {
             Msg::Tick => match (&self.screen, self.token.clone()) {
                 (Screen::Chat, Some(_)) if self.chat.team.paused => return wait(),
-                (Screen::Chat, Some(t)) => return Task::batch([load(&self.server, &t), self.live(), wait()]),
+                (Screen::Chat, Some(t)) => {
+                    if self.chat.loading.is_some_and(|at| at.elapsed() < Duration::from_secs(10)) {
+                        return wait();
+                    }
+                    self.chat.loading = Some(Instant::now());
+                    return Task::batch([load(&self.server, &t, self.chat.version), self.live(), wait()]);
+                }
                 _ => self.chat_polling = false,
             },
-            Msg::Loaded(key, result) if mine(&key) => match result {
+            // A refresh that may predate a change would bring back what was just removed.
+            Msg::Loaded(key, version, _) if mine(&key) && (self.chat.acting > 0 || version != self.chat.version) => self.chat.loading = None,
+            Msg::Loaded(key, _, result) if mine(&key) => match result {
                 Ok(groups) => {
+                    self.chat.loading = None;
                     self.chat.groups = groups;
                     // Removed by someone else, or deleted.
                     if self.chat.open.is_some_and(|id| !self.chat.groups.iter().any(|g| g.id == id)) {
@@ -418,9 +434,9 @@ impl App {
                     return Task::none();
                 }
                 (self.chat.unsending, self.chat.menu) = (None, None);
-                if let Some(p) = self.open_post(post) {
-                    p.deleted = true;
-                    p.reactions.clear();
+                let open = self.chat.open;
+                if let Some(g) = self.chat.groups.iter_mut().find(|g| Some(g.id) == open) {
+                    g.posts.retain(|p| p.id != post);
                 }
                 return self.act("DELETE", format!("{post}"), iced_json(&[]));
             }
@@ -440,10 +456,12 @@ impl App {
             }
             // Reload either way, so a refused change is undone on screen.
             Msg::Acted(key, result) if mine(&key) => {
+                self.chat.acting = self.chat.acting.saturating_sub(1);
+                self.chat.version += 1;
                 if let Err(e) = result {
                     self.chat.note = e;
                 }
-                return load(&self.server, &key);
+                return load(&self.server, &key, self.chat.version);
             }
             Msg::Acted(..) => {}
             Msg::Call(video) => {
@@ -464,7 +482,7 @@ impl App {
                                 }
                             }
                         }
-                        return load(&self.server, &key);
+                        return load(&self.server, &key, self.chat.version);
                     }
                     Err(e) => {
                         // Give the text back so nothing typed is lost.
@@ -521,7 +539,7 @@ impl App {
                 match result {
                     Ok(id) => {
                         self.chat = State { groups: std::mem::take(&mut self.chat.groups), open: Some(id), ..Default::default() };
-                        return load(&self.server, &key);
+                        return load(&self.server, &key, self.chat.version);
                     }
                     Err(e) => self.chat.note = e,
                 }
@@ -549,7 +567,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         .on_press(Message::Chat(Msg::New));
     let mut list = column![].spacing(4);
     for g in &chat.groups {
-        let last = g.posts.last().map_or_else(|| "No messages yet".to_string(), |p| if p.deleted { "Message deleted".to_string() } else { preview(&p.body) });
+        let last = g.posts.last().map_or_else(|| "No messages yet".to_string(), |p| preview(&p.body));
         let name = title(app, g);
         let lines = column![
             row![bold(name).size(13).color(ink()), space::horizontal(), text(if g.broadcast { "Broadcast" } else { "" }).size(11).color(TEAL)],

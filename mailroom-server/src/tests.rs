@@ -552,6 +552,5 @@ fn messages_change_only_as_allowed() {
     chat::remove_member(&db, w, &ann, team, &ann.mailbox).unwrap();
     let heir = if bob.mailbox < eve.mailbox { &bob } else { &eve };
     chat::disband(&db, w, heir, team).unwrap();
-    let gone = &chat::list(&db, w, &bob).unwrap()[0].posts[0];
-    assert!(gone.deleted && gone.body.is_empty() && gone.reactions.is_empty());
+    assert!(chat::list(&db, w, &bob).unwrap()[0].posts.is_empty());
 }

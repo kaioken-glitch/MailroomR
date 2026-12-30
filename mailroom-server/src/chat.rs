@@ -116,7 +116,7 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Group>> {
     let posts: Vec<(i64, Post)> = db
         .query(&format!("SELECT group_id, id, sender, body, sent_at, COALESCE(edited,0), COALESCE(deleted,0) FROM
                  (SELECT p.*, row_number() OVER (PARTITION BY group_id ORDER BY id DESC) AS n FROM chat_posts p
-                  WHERE group_id IN ({MINE})) AS latest WHERE n <= $3 ORDER BY id"),
+                  WHERE COALESCE(deleted,0)=0 AND group_id IN ({MINE})) AS latest WHERE n <= $3 ORDER BY id"),
             params![w.slug, me.mailbox, POSTS_SHOWN],
             |r| Ok((r.get(0)?, Post { id: r.get(1)?, sender: r.get(2)?, body: r.get(3)?, time: r.get(4)?, edited: r.get(5)?, deleted: r.get(6)?, reactions: Vec::new() })))
         .map_err(broken)?;
@@ -169,10 +169,10 @@ pub fn edit(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64, body
     Ok(())
 }
 
-/// Unsend: the text and reactions are erased for everyone, and a placeholder stays.
+/// Unsend: the message and its reactions are removed for everyone.
 pub fn unsend(db: &Connection, w: &Workspace, me: &Me, group: i64, post: i64) -> Reply<()> {
     own(db, w, me, group, post)?;
-    db.execute("UPDATE chat_posts SET body='', deleted=1 WHERE id=$1", params![post]).map_err(broken)?;
+    db.execute("DELETE FROM chat_posts WHERE id=$1", params![post]).map_err(broken)?;
     db.execute("DELETE FROM chat_reactions WHERE post_id=$1", params![post]).map_err(broken)?;
     Ok(())
 }

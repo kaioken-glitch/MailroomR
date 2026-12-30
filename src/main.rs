@@ -141,6 +141,9 @@ pub enum Message {
     Resolve,
     Invitation(String, Result<api::Invitation, String>),
     ReloadInvitation,
+    Waiting(String, Result<Vec<String>, String>),
+    Join,
+    Invited(String, Result<Vec<api::Opened>, String>),
     JoinStep(u8),
     Agree(bool),
     Accept,
@@ -232,6 +235,8 @@ pub struct App {
     pub saved: bool,
     pub invite: String,
     pub pending: Vec<api::Invite>,
+    /// The sign-in that has an invitation waiting, and the workspace's name.
+    pub invited: Option<(String, String)>,
     pub server: String,
     pub my_role: String,
     pub invite_note: String,
@@ -308,6 +313,7 @@ impl App {
             saved: false,
             invite: String::new(),
             pending: Vec::new(),
+            invited: None,
             server: api::load(),
             my_role: String::new(),
             invite_note: String::new(),
@@ -512,8 +518,24 @@ impl App {
                 let signed_in = self.token.iter().map(|t| accounts::both(&self.server, t));
                 let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::both(&a.server, t)));
                 let checks: Vec<_> = signed_in.chain(parked).collect();
-                return Task::batch(checks).chain(accounts::wait());
+                return Task::batch(checks).chain(Task::batch([self.check_invitations(), accounts::wait()]));
             }
+            Message::Waiting(key, Ok(names)) => match names.into_iter().next() {
+                Some(name) => self.invited = Some((key, name)),
+                None => {
+                    if self.invited.as_ref().is_some_and(|i| i.0 == key) {
+                        self.invited = None;
+                    }
+                }
+            },
+            Message::Waiting(..) => {}
+            Message::Join => return self.join_invitation(),
+            Message::Invited(key, Ok(list)) => {
+                self.add_companies(&key, list);
+                self.invited = None;
+                return self.show_invitation();
+            }
+            Message::Invited(_, Err(e)) => eprintln!("Could not open the invitation: {e}"),
             Message::Switch(i) => return self.switch_to(i),
             Message::CancelAdd => return self.switch_to(self.accounts.len().saturating_sub(1)),
             Message::AddAccount => self.add_account(),
@@ -863,6 +885,9 @@ impl App {
             | Message::Poll
             | Message::Chat(_)
             | Message::Switch(_)
+            | Message::Waiting(..)
+            | Message::Join
+            | Message::Invited(..)
             | Message::Workspaces(..)
             | Message::Download(..)
             | Message::AddAccount
@@ -968,6 +993,17 @@ impl App {
         let hidden = self.collapsed && matches!(self.screen, Screen::Support | Screen::Sent);
         let layout = if hidden { row![page] } else { row![ui::widgets::sidebar(self), page] };
         let layout: Element<'_, Message> = layout.into();
+        let layout: Element<'_, Message> = match &self.invited {
+            Some((_, name)) => {
+                let join = iced::widget::button(iced::widget::text(format!("Join {name}")).size(13))
+                    .padding([8, 16])
+                    .style(ui::widgets::soft(true))
+                    .on_press(Message::Join);
+                let note = iced::widget::text(format!("You're invited to {name}.")).size(14);
+                iced::widget::column![row![note, join].spacing(12).padding([8, 16]).align_y(iced::Center), layout].into()
+            }
+            None => layout,
+        };
         if self.menu {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {

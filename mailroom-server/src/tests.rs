@@ -347,7 +347,9 @@ fn a_gmail_business_is_owner_and_invite_only() {
     db.execute("INSERT INTO invites VALUES ($1,'mate@gmail.com','Admin')", params![w.slug]).unwrap();
     onboarding::add(&db, w, "boss@gmail.com", "mate@gmail.com", "Admin").unwrap();
     assert_eq!(role(&db, w, "mate@gmail.com").unwrap(), Some("Admin"));
+    assert_eq!(onboarding::waiting(&db, &c, "mate@gmail.com").unwrap(), ["Biz"]);
     onboarding::accept(&db, w, "mate@gmail.com", 1).unwrap();
+    assert!(onboarding::waiting(&db, &c, "mate@gmail.com").unwrap().is_empty());
 }
 
 #[test]

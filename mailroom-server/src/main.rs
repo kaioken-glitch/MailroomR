@@ -568,6 +568,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/google", get(google_id).post(google_sign_in))
         .route("/me", get(me))
         .route("/workspaces/open", post(workspaces))
+        .route("/invitations", get(onboarding::get_waiting))
         .route("/invitation", get(onboarding::get_invitation))
         .route("/invitation/accept", post(onboarding::post_accept))
         .route("/auth/logout", post(logout))

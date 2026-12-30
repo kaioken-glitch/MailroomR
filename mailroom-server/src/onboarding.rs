@@ -39,6 +39,28 @@ pub fn pending(db: &Connection, w: &Workspace, email: &str) -> Reply<bool> {
     Ok(n > 0)
 }
 
+/// Names of the workspaces waiting for this person to join.
+pub fn waiting(db: &Connection, config: &crate::config::Config, email: &str) -> Reply<Vec<String>> {
+    let mut names = Vec::new();
+    for w in config.workspaces.iter().filter(|w| !w.personal) {
+        if pending(db, w, email)? {
+            names.extend(company(db, w)?);
+        }
+    }
+    Ok(names)
+}
+
+/// Asked often by the app, so it opens no sessions.
+pub async fn get_waiting(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<String>>> {
+    let w = workspace(&app.config, &h)?;
+    if !w.personal {
+        return Ok(Json(Vec::new()));
+    }
+    let db = app.db.lock().unwrap();
+    let me = crate::session(&db, w, &h)?;
+    waiting(&db, &app.config, &me.email).map(Json)
+}
+
 /// Records the invitation. Returns false if they already joined, so no email is due.
 pub fn add(db: &Connection, w: &Workspace, actor: &str, email: &str, role: &str) -> Reply<bool> {
     let role = role.to_lowercase();
@@ -122,16 +144,21 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+const DOWNLOAD: &str = "https://github.com/kaioken-glitch/MailroomR/releases";
+
 /// Subject, plain text and HTML of the invitation email.
 pub fn email(company: &str, by: &str, to: &str, role: &str, server: &str) -> (String, String, String) {
     let subject = format!("{by} invited you to {company} on Mailroom");
+    // Joining happens inside the app, so the only link is the download.
+    let _ = server;
     let text = format!("{by} invited you to join {company} on Mailroom as {role}.\n\n\
-        1. Open the Mailroom app.\n2. Sign in with {to}.\n3. Read the company policy and accept it.\n\n\
-        Server address: {server}\n\nIf you weren't expecting this, ignore this email.");
-    let [company, by, to, role, server] = [company, by, to, role, server].map(escape);
+        1. Install Mailroom: {DOWNLOAD}\n2. Choose Continue with Google and use {to}.\n\
+        3. Press Join on the invitation at the top of the app, then accept the policy.\n\n\
+        If you weren't expecting this, ignore this email.");
+    let [company, by, to, role] = [company, by, to, role].map(escape);
     let step = |n: u8, words: String| format!(
         r#"<tr><td width="34" style="padding:7px 0;vertical-align:top"><div style="width:22px;height:22px;line-height:22px;border-radius:11px;background:#17302e;color:#2dd4bf;text-align:center;font-size:12px;font-weight:600">{n}</div></td><td style="padding:9px 0;color:#eaefee;font-size:14px">{words}</td></tr>"#);
-    let steps = [step(1, "Open the Mailroom app".into()), step(2, format!("Sign in with <b>{to}</b>")), step(3, "Read the company policy and accept it".into())].concat();
+    let steps = [step(1, "Install Mailroom".into()), step(2, format!("Choose Continue with Google and use <b>{to}</b>")), step(3, "Press <b>Join</b> at the top of the app and accept the policy".into())].concat();
     let html = format!(r##"<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark"></head>
 <body style="margin:0;background:#0e0e0e;font-family:Inter,Segoe UI,Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#0e0e0e"><tr><td align="center" style="padding:32px 16px">
@@ -140,7 +167,7 @@ pub fn email(company: &str, by: &str, to: &str, role: &str, server: &str) -> (St
 <tr><td style="padding:10px 32px 0;color:#eaefee;font-size:22px;line-height:30px;font-weight:600">{by} invited you to join {company}</td></tr>
 <tr><td style="padding:14px 32px 0"><span style="display:inline-block;padding:5px 14px;border-radius:999px;background:#0d9488;color:#ffffff;font-size:13px;font-weight:600">{role}</span></td></tr>
 <tr><td style="padding:20px 32px 8px"><table role="presentation" cellpadding="0" cellspacing="0">{steps}</table></td></tr>
-<tr><td style="padding:8px 32px 28px"><div style="background:#1f1f1f;border-radius:10px;padding:12px 16px;color:#98a3a1;font-size:13px">Server address<br><span style="color:#eaefee;font-size:14px">{server}</span></div></td></tr>
+<tr><td style="padding:8px 32px 28px"><a href="{DOWNLOAD}" style="display:inline-block;padding:11px 22px;border-radius:999px;background:#0d9488;color:#ffffff;font-size:14px;font-weight:600;text-decoration:none">Get Mailroom</a></td></tr>
 <tr><td style="padding:16px 32px 24px;border-top:1px solid #292929;color:#98a3a1;font-size:12px">If you weren't expecting this, ignore this email.</td></tr>
 </table></td></tr></table></body></html>"##);
     (subject, text, html)

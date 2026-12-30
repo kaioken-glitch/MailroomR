@@ -199,6 +199,12 @@ pub struct Opened {
     pub me: Me,
 }
 
+/// Workspaces that have invited this person and are waiting.
+pub async fn invitations(server: String, token: String) -> Result<Vec<String>, String> {
+    let list = json(read(request("GET", &server, "/invitations", Some(&token)).call())?)?;
+    Ok(list.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect())
+}
+
 pub async fn workspaces(server: String, token: String) -> Result<Vec<Opened>, String> {
     let list = json(read(request("POST", &server, "/workspaces/open", Some(&token)).call())?)?;
     Ok(list.as_array().into_iter().flatten()

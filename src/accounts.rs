@@ -204,6 +204,36 @@ impl App {
         }
     }
 
+    /// Asks every signed-in account whether a workspace is waiting for it.
+    pub fn check_invitations(&self) -> iced::Task<Message> {
+        let current = self.token.iter().map(|t| (self.server.clone(), t.clone()));
+        let parked = self.accounts.iter().filter_map(|a| a.token.clone().map(|t| (a.server.clone(), t)));
+        iced::Task::batch(current.chain(parked).map(|(server, token)| {
+            let key = token.clone();
+            iced::Task::perform(api::invitations(server, token), move |r| Message::Waiting(key.clone(), r))
+        }))
+    }
+
+    /// Opens the invited workspace using the sign-in that was invited.
+    pub fn join_invitation(&self) -> iced::Task<Message> {
+        let Some((key, _)) = self.invited.clone() else { return iced::Task::none() };
+        let server = if self.token.as_ref() == Some(&key) {
+            Some(self.server.clone())
+        } else {
+            self.accounts.iter().find(|a| a.token.as_ref() == Some(&key)).map(|a| a.server.clone())
+        };
+        let Some(server) = server else { return iced::Task::none() };
+        iced::Task::perform(api::workspaces(server, key.clone()), move |r| Message::Invited(key.clone(), r))
+    }
+
+    /// Shows the first workspace still waiting to be accepted.
+    pub fn show_invitation(&mut self) -> iced::Task<Message> {
+        match self.accounts.iter().position(|a| a.joining.is_some()) {
+            Some(i) => self.switch_to(i),
+            None => iced::Task::none(),
+        }
+    }
+
     /// Parks the current account and shows the sign-in page.
     pub fn add_account(&mut self) {
         if self.token.is_none() {

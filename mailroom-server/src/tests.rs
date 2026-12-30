@@ -554,3 +554,22 @@ fn messages_change_only_as_allowed() {
     chat::disband(&db, w, heir, team).unwrap();
     assert!(chat::list(&db, w, &bob).unwrap()[0].posts.is_empty());
 }
+
+#[test]
+fn chat_management_follows_workspace_rank() {
+    let toml = "[[workspace]]\nslug = \"biz\"\nname = \"Biz\"\nsign_in = \"gmail\"\nhosts = [\"127.0.0.1\"]\nowners = [\"boss@gmail.com\"]\n";
+    let c = Config::parse(toml).unwrap();
+    let w = c.by_host("127.0.0.1").unwrap();
+    let db = test_db();
+    let person = |email: &str, role: &'static str| Me { workspace: w.slug.clone(), email: email.into(), role, external: false, mailbox: email.into(), personal: false, pending: false, mail: true, name: String::new() };
+    let (boss, ann) = (person("boss@gmail.com", "Owner"), person("ann@gmail.com", "Member"));
+    let id = chat::create(&db, w, &ann, chat::NewGroup { name: "Staff".into(), members: vec![boss.mailbox.clone()], broadcast: false }).unwrap();
+    // The creator can add, but cannot remove the owner or delete a group the owner is in.
+    assert!(chat::remove_member(&db, w, &ann, id, &boss.mailbox).is_err());
+    assert!(chat::disband(&db, w, &ann, id).is_err());
+    chat::add_member(&db, w, &ann, id, "cat@gmail.com").unwrap();
+    // The owner manages a group someone else created.
+    let may = chat::access(&db, w, &boss, id).unwrap();
+    assert!(may.add && may.delete && may.removable.contains(&ann.mailbox));
+    chat::disband(&db, w, &boss, id).unwrap();
+}

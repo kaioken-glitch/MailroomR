@@ -41,6 +41,8 @@ pub struct State {
     /// When the refresh still in flight began.
     loading: Option<Instant>,
     roster: bool,
+    /// What the server says I may do in the chat whose member list is open.
+    access: api::Access,
     adding: String,
     deleting: bool,
     team: Team,
@@ -60,6 +62,7 @@ pub enum Msg {
     Roster,
     Adding(String),
     AddMember,
+    Access(i64, Result<api::Access, String>),
     RemoveMember(String),
     DeleteChat,
     Unsend(i64),
@@ -243,6 +246,11 @@ impl App {
         })
     }
 
+    fn fetch_access(&self) -> Task<Message> {
+        let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+        Task::perform(api::access(self.server.clone(), token, group), move |r| Message::Chat(Msg::Access(group, r)))
+    }
+
     fn close_open_chat(&mut self) {
         let open = self.chat.open.take();
         self.chat.groups.retain(|g| Some(g.id) != open);
@@ -386,7 +394,16 @@ impl App {
                 self.chat.roster = !self.chat.roster;
                 self.chat.deleting = false;
                 self.chat.note.clear();
+                self.chat.access = Default::default();
+                if self.chat.roster {
+                    return self.fetch_access();
+                }
             }
+            Msg::Access(group, result) if self.chat.open == Some(group) => match result {
+                Ok(access) => self.chat.access = access,
+                Err(e) => self.chat.note = format!("Couldn't load permissions: {e}"),
+            },
+            Msg::Access(..) => {}
             Msg::Adding(v) => self.chat.adding = v,
             Msg::AddMember => {
                 let address = self.chat.adding.trim().to_string();
@@ -461,7 +478,8 @@ impl App {
                 if let Err(e) = result {
                     self.chat.note = e;
                 }
-                return load(&self.server, &key, self.chat.version);
+                let again = if self.chat.roster { self.fetch_access() } else { Task::none() };
+                return Task::batch([load(&self.server, &key, self.chat.version), again]);
             }
             Msg::Acted(..) => {}
             Msg::Call(video) => {
@@ -686,14 +704,19 @@ fn members<'a>(app: &'a App, g: &'a api::Group) -> Element<'a, Message> {
         let me = *m == app.mailbox;
         let state = app.chat.team.seen.iter().find(|s| s.mailbox == *m).map_or("offline", |s| s.state.as_str());
         let name = if me { "You".to_string() } else { crate::domain::person(m) };
+        let may = &app.chat.access;
+        let name = match may.titles.iter().find(|t| t.0 == *m) {
+            Some(t) => format!("{name} · {}", t.1),
+            None => name,
+        };
         let who = column![bold(name).size(13), text(format!("{m} · {state}")).size(12).color(muted())].spacing(2);
         let mut line = row![orb(m, 28), who.width(Fill)].spacing(10).align_y(Center);
-        if g.admin && !me {
+        if may.removable.contains(m) {
             line = line.push(small("Remove", Msg::RemoveMember(m.clone())));
         }
         list = list.push(line);
     }
-    if g.admin && !g.name.is_empty() {
+    if app.chat.access.add {
         let input = text_input("name@example.com", &app.chat.adding)
             .on_input(|v| Message::Chat(Msg::Adding(v)))
             .on_submit(Message::Chat(Msg::AddMember))
@@ -704,7 +727,7 @@ fn members<'a>(app: &'a App, g: &'a api::Group) -> Element<'a, Message> {
             .push(text("New members can read earlier messages.").size(12).color(muted()));
     }
     let mut end = row![small("Leave chat", Msg::RemoveMember(app.mailbox.clone()))].spacing(8);
-    if g.admin {
+    if app.chat.access.delete {
         end = end.push(small(if app.chat.deleting { "Confirm: delete for everyone" } else { "Delete chat" }, Msg::DeleteChat));
     }
     scrollable(container(list.push(end)).padding([16, 24])).height(Fill).into()

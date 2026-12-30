@@ -1,6 +1,6 @@
 //! Group chat. Only members can read a group; in a broadcast group only its admin can post.
 use super::{
-    broken, config::{normalize, Workspace}, personal, recent, record, session, workspace, Me, Reply, Shared,
+    broken, config::{normalize, Workspace}, personal, recent, record, role, session, workspace, Me, Reply, Shared,
 };
 use axum::{extract::{Path, State}, http::{HeaderMap, StatusCode}, Json};
 use crate::{db::Connection, params};
@@ -281,11 +281,50 @@ fn roster(db: &Connection, group: i64) -> Reply<Vec<String>> {
     db.query("SELECT mailbox FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![group], |r| r.get(0)).map_err(broken)
 }
 
-/// The admin of a named group adds someone. A direct chat stays private to its two people.
+/// Workspace owner over workspace admin over the chat's creator over everyone else.
+fn rank(role: Option<&str>, creator: bool) -> u8 {
+    match role {
+        Some("Owner") => 3,
+        Some("Admin") => 2,
+        _ => u8::from(creator),
+    }
+}
+
+/// Everyone in the group with their rank.
+fn ranks(db: &Connection, w: &Workspace, group: i64) -> Reply<Vec<(String, u8)>> {
+    let rows: Vec<(String, bool)> = db
+        .query("SELECT mailbox, admin FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![group], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(broken)?;
+    rows.into_iter().map(|(mailbox, creator)| {
+        let rank = rank(role(db, w, &mailbox)?, creator);
+        Ok((mailbox, rank))
+    }).collect()
+}
+
+#[derive(Serialize)]
+pub struct Access { pub add: bool, pub delete: bool, pub removable: Vec<String>, pub titles: Vec<(String, String)> }
+
+/// What this person may do here. The same answers are enforced by the calls below.
+pub fn access(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<Access> {
+    let (name, creator) = membership(db, w, me, group)?;
+    let mine = rank(Some(me.role), creator);
+    let all = ranks(db, w, group)?;
+    let top = all.iter().map(|m| m.1).max().unwrap_or(0);
+    Ok(Access {
+        add: mine > 0 && !name.is_empty(),
+        delete: mine > 0 && mine >= top,
+        removable: all.iter().filter(|m| m.0 != me.mailbox && mine > m.1).map(|m| m.0.clone()).collect(),
+        titles: all.into_iter().filter_map(|(mailbox, r)| {
+            let title = match r { 3 => "Owner", 2 => "Admin", 1 => "Creator", _ => return None };
+            Some((mailbox, title.to_string()))
+        }).collect(),
+    })
+}
+
+/// A direct chat stays private to its two people.
 pub fn add_member(db: &Connection, w: &Workspace, me: &Me, group: i64, raw: &str) -> Reply<()> {
-    let (name, admin) = membership(db, w, me, group)?;
-    if !admin || name.is_empty() {
-        return Err((StatusCode::FORBIDDEN, "Only a group's admin can add people"));
+    if !access(db, w, me, group)?.add {
+        return Err((StatusCode::FORBIDDEN, "You can't add people to this chat"));
     }
     let Some(address) = normalize(raw).filter(|a| w.is_company(a)) else {
         return Err((StatusCode::BAD_REQUEST, "Members need addresses on this server"));
@@ -303,19 +342,19 @@ pub fn add_member(db: &Connection, w: &Workspace, me: &Me, group: i64, raw: &str
     Ok(())
 }
 
-/// Leaving, or the admin removing someone. An admin who leaves hands the group on.
+/// Leaving, or removing someone of lower rank. A creator who leaves hands the group on.
 pub fn remove_member(db: &Connection, w: &Workspace, me: &Me, group: i64, address: &str) -> Reply<()> {
-    let (_, admin) = membership(db, w, me, group)?;
+    let (_, creator) = membership(db, w, me, group)?;
     let leaving = address == me.mailbox;
-    if !leaving && !admin {
-        return Err((StatusCode::FORBIDDEN, "Only the admin can remove people"));
+    if !leaving && !access(db, w, me, group)?.removable.iter().any(|m| m == address) {
+        return Err((StatusCode::FORBIDDEN, "You can only remove people ranked below you"));
     }
     db.execute("DELETE FROM chat_members WHERE group_id=$1 AND mailbox=$2", params![group, address]).map_err(broken)?;
     db.execute("DELETE FROM presence WHERE group_id=$1 AND mailbox=$2", params![group, address]).map_err(broken)?;
     let left = roster(db, group)?;
     match left.first() {
         None => erase(db, group)?,
-        Some(next) if leaving && admin => {
+        Some(next) if leaving && creator => {
             db.execute("UPDATE chat_members SET admin=1 WHERE group_id=$1 AND mailbox=$2", params![group, next]).map_err(broken)?;
         }
         Some(_) => {}
@@ -324,8 +363,8 @@ pub fn remove_member(db: &Connection, w: &Workspace, me: &Me, group: i64, addres
 }
 
 pub fn disband(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<()> {
-    if !membership(db, w, me, group)?.1 {
-        return Err((StatusCode::FORBIDDEN, "Only the admin can delete this chat"));
+    if !access(db, w, me, group)?.delete {
+        return Err((StatusCode::FORBIDDEN, "Someone ranked above you is in this chat"));
     }
     erase(db, group)
 }
@@ -366,4 +405,11 @@ pub async fn delete_group(State(app): Shared, h: HeaderMap, Path(id): Path<i64>)
     let me = session(&db, w, &h)?;
     disband(&db, w, &me, id)?;
     Ok("done".into())
+}
+
+pub async fn get_access(State(app): Shared, h: HeaderMap, Path(id): Path<i64>) -> Reply<Json<Access>> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    access(&db, w, &me, id).map(Json)
 }

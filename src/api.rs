@@ -381,6 +381,25 @@ pub async fn message_action(server: String, token: String, method: &'static str,
     read(request(method, &server, &path, Some(&token)).send_json(body)).map(|_| ())
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct Access {
+    pub add: bool,
+    pub delete: bool,
+    pub removable: Vec<String>,
+    pub titles: Vec<(String, String)>,
+}
+
+pub async fn access(server: String, token: String, group: i64) -> Result<Access, String> {
+    let v = json(read(request("GET", &server, &format!("/groups/{group}/access"), Some(&token)).call())?)?;
+    let items = |k: &str| v[k].as_array().cloned().unwrap_or_default();
+    Ok(Access {
+        add: v["add"].as_bool().unwrap_or(false),
+        delete: v["delete"].as_bool().unwrap_or(false),
+        removable: items("removable").iter().filter_map(|m| m.as_str().map(str::to_string)).collect(),
+        titles: items("titles").iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect(),
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct Seen {
     pub mailbox: String,

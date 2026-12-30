@@ -264,3 +264,106 @@ pub async fn post_reaction(State(app): Shared, h: HeaderMap, Path((id, post)): P
     react(&db, w, &me, id, post, &new.emoji)?;
     Ok("done".into())
 }
+
+#[derive(Deserialize)]
+pub struct Member { pub address: String }
+
+/// The group's name and whether this person runs it. Outsiders learn nothing.
+fn membership(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<(String, bool)> {
+    insider(w, me)?;
+    db.find("SELECT g.name, m.admin FROM chat_groups g JOIN chat_members m ON m.group_id=g.id
+             WHERE g.id=$1 AND g.workspace=$2 AND m.mailbox=$3", params![group, w.slug, me.mailbox], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(broken)?
+        .ok_or((StatusCode::NOT_FOUND, "No such chat"))
+}
+
+fn roster(db: &Connection, group: i64) -> Reply<Vec<String>> {
+    db.query("SELECT mailbox FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![group], |r| r.get(0)).map_err(broken)
+}
+
+/// The admin of a named group adds someone. A direct chat stays private to its two people.
+pub fn add_member(db: &Connection, w: &Workspace, me: &Me, group: i64, raw: &str) -> Reply<()> {
+    let (name, admin) = membership(db, w, me, group)?;
+    if !admin || name.is_empty() {
+        return Err((StatusCode::FORBIDDEN, "Only a group's admin can add people"));
+    }
+    let Some(address) = normalize(raw).filter(|a| w.is_company(a)) else {
+        return Err((StatusCode::BAD_REQUEST, "Members need addresses on this server"));
+    };
+    if w.personal && !personal::exists(db, w, &address).map_err(broken)? {
+        return Err((StatusCode::NOT_FOUND, "They haven't signed in to Mailroom yet"));
+    }
+    let members = roster(db, group)?;
+    if !members.contains(&address) {
+        if members.len() >= MAX_MEMBERS {
+            return Err((StatusCode::BAD_REQUEST, "A group holds up to 50 people"));
+        }
+        db.execute("INSERT INTO chat_members VALUES ($1,$2,$3)", params![group, address, false]).map_err(broken)?;
+    }
+    Ok(())
+}
+
+/// Leaving, or the admin removing someone. An admin who leaves hands the group on.
+pub fn remove_member(db: &Connection, w: &Workspace, me: &Me, group: i64, address: &str) -> Reply<()> {
+    let (_, admin) = membership(db, w, me, group)?;
+    let leaving = address == me.mailbox;
+    if !leaving && !admin {
+        return Err((StatusCode::FORBIDDEN, "Only the admin can remove people"));
+    }
+    db.execute("DELETE FROM chat_members WHERE group_id=$1 AND mailbox=$2", params![group, address]).map_err(broken)?;
+    db.execute("DELETE FROM presence WHERE group_id=$1 AND mailbox=$2", params![group, address]).map_err(broken)?;
+    let left = roster(db, group)?;
+    match left.first() {
+        None => erase(db, group)?,
+        Some(next) if leaving && admin => {
+            db.execute("UPDATE chat_members SET admin=1 WHERE group_id=$1 AND mailbox=$2", params![group, next]).map_err(broken)?;
+        }
+        Some(_) => {}
+    }
+    Ok(())
+}
+
+pub fn disband(db: &Connection, w: &Workspace, me: &Me, group: i64) -> Reply<()> {
+    if !membership(db, w, me, group)?.1 {
+        return Err((StatusCode::FORBIDDEN, "Only the admin can delete this chat"));
+    }
+    erase(db, group)
+}
+
+fn erase(db: &Connection, group: i64) -> Reply<()> {
+    for sql in [
+        "DELETE FROM chat_reactions WHERE post_id IN (SELECT id FROM chat_posts WHERE group_id=$1)",
+        "DELETE FROM chat_posts WHERE group_id=$1",
+        "DELETE FROM presence WHERE group_id=$1",
+        "DELETE FROM folder_items WHERE group_id=$1",
+        "DELETE FROM chat_members WHERE group_id=$1",
+        "DELETE FROM chat_groups WHERE id=$1",
+    ] {
+        db.execute(sql, params![group]).map_err(broken)?;
+    }
+    Ok(())
+}
+
+pub async fn post_member(State(app): Shared, h: HeaderMap, Path(id): Path<i64>, Json(m): Json<Member>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    add_member(&db, w, &me, id, &m.address)?;
+    Ok("done".into())
+}
+
+pub async fn delete_member(State(app): Shared, h: HeaderMap, Path(id): Path<i64>, Json(m): Json<Member>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    remove_member(&db, w, &me, id, &m.address)?;
+    Ok("done".into())
+}
+
+pub async fn delete_group(State(app): Shared, h: HeaderMap, Path(id): Path<i64>) -> Reply<String> {
+    let w = workspace(&app.config, &h)?;
+    let db = app.db.lock().unwrap();
+    let me = session(&db, w, &h)?;
+    disband(&db, w, &me, id)?;
+    Ok("done".into())
+}

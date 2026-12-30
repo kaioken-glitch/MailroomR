@@ -542,6 +542,16 @@ fn messages_change_only_as_allowed() {
     let seen = &chat::list(&db, w, &bob).unwrap()[0].posts[0];
     assert!(seen.edited && seen.body == "hi" && seen.reactions[0].mine && seen.reactions[0].count == 1);
     chat::unsend(&db, w, &ann, id, post).unwrap();
+    // Members: a direct chat takes nobody new, and only the admin manages a group.
+    assert!(chat::add_member(&db, w, &ann, id, &eve.mailbox).is_err());
+    let team = chat::create(&db, w, &ann, chat::NewGroup { name: "Team".into(), members: vec![bob.mailbox.clone()], broadcast: false }).unwrap();
+    assert!(chat::add_member(&db, w, &bob, team, &eve.mailbox).is_err());
+    chat::add_member(&db, w, &ann, team, &eve.mailbox).unwrap();
+    assert!(chat::remove_member(&db, w, &bob, team, &eve.mailbox).is_err());
+    assert!(chat::disband(&db, w, &bob, team).is_err());
+    chat::remove_member(&db, w, &ann, team, &ann.mailbox).unwrap();
+    let heir = if bob.mailbox < eve.mailbox { &bob } else { &eve };
+    chat::disband(&db, w, heir, team).unwrap();
     let gone = &chat::list(&db, w, &bob).unwrap()[0].posts[0];
     assert!(gone.deleted && gone.body.is_empty() && gone.reactions.is_empty());
 }

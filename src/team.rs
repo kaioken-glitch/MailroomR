@@ -84,7 +84,7 @@ fn faces<'a>(seen: &'a [Seen]) -> Element<'a, Message> {
     layers.into()
 }
 
-pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team) -> Element<'a, Message> {
+pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team, roster: bool) -> Element<'a, Message> {
     let here = team.seen.iter().filter(|s| s.state != "offline" && s.mailbox != me).count();
     let typing: Vec<&str> = team.seen.iter().filter(|s| s.state == "typing" && s.mailbox != me).map(|s| s.mailbox.split('@').next().unwrap_or("")).collect();
     let line = if team.paused {
@@ -103,7 +103,10 @@ pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team) -> E
         line
     };
     let top = container(
-        row![column![bold(title).size(15), text(line).size(13).color(muted())].spacing(8).width(Fill), faces(&team.seen)]
+        row![column![bold(title).size(15), text(line).size(13).color(muted())].spacing(8).width(Fill), button(row![faces(&team.seen), bold(if roster { "Hide members" } else { "Members" }).size(13)].spacing(8).align_y(Center))
+            .padding([4, 10])
+            .style(soft(roster))
+            .on_press(Message::Chat(Msg::Roster))]
             .spacing(12)
             .align_y(Center),
     )
@@ -116,8 +119,8 @@ pub fn card<'a>(title: &'a str, group: &'a Group, me: &str, team: &'a Team) -> E
             .on_press(Message::Chat(message))
     };
     let actions = row![
-        action(PLUS, "Join".into(), Msg::Join, !team.left),
-        action(USER, "Leave".into(), Msg::Leave, team.left),
+        action(PLUS, "Go online".into(), Msg::Join, !team.left),
+        action(USER, "Go offline".into(), Msg::Leave, team.left),
         button(row![mark(kind(STATUSES[team.status]), 12.0), bold(format!("Status: {}", STATUSES[team.status])).size(13)].spacing(8).align_y(Center))
             .padding([7, 16])
             .style(soft(false))

@@ -34,6 +34,10 @@ pub struct State {
     menu: Option<i64>,
     editing: Option<i64>,
     unsending: Option<i64>,
+    /// The member list is open; who is being typed in; whether delete was pressed once.
+    roster: bool,
+    adding: String,
+    deleting: bool,
     team: Team,
     typed: Option<Instant>,
 }
@@ -48,6 +52,11 @@ pub enum Msg {
     Menu(i64),
     Edit(i64),
     CancelEdit,
+    Roster,
+    Adding(String),
+    AddMember,
+    RemoveMember(String),
+    DeleteChat,
     Unsend(i64),
     React(i64, &'static str),
     Acted(String, Result<(), String>),
@@ -219,6 +228,20 @@ impl App {
         })
     }
 
+    fn manage(&self, method: &'static str, tail: &str, body: ureq::serde_json::Value) -> Task<Message> {
+        let (Some(token), Some(group)) = (self.token.clone(), self.chat.open) else { return Task::none() };
+        let key = token.clone();
+        Task::perform(api::message_action(self.server.clone(), token, method, format!("/groups/{group}{tail}"), body), move |r| {
+            Message::Chat(Msg::Acted(key.clone(), r))
+        })
+    }
+
+    fn close_open_chat(&mut self) {
+        let open = self.chat.open.take();
+        self.chat.groups.retain(|g| Some(g.id) != open);
+        (self.chat.roster, self.chat.deleting) = (false, false);
+    }
+
     pub fn chat_update(&mut self, msg: Msg) -> Task<Message> {
         // Answers that belong to another account are dropped.
         let mine = |key: &String| self.token.as_ref() == Some(key);
@@ -231,6 +254,11 @@ impl App {
             Msg::Loaded(key, result) if mine(&key) => match result {
                 Ok(groups) => {
                     self.chat.groups = groups;
+                    // Removed by someone else, or deleted.
+                    if self.chat.open.is_some_and(|id| !self.chat.groups.iter().any(|g| g.id == id)) {
+                        self.chat.open = None;
+                        self.chat.roster = false;
+                    }
                     if self.chat.sending.as_ref().is_some_and(|s| s.2) {
                         self.chat.sending = None;
                     }
@@ -245,6 +273,8 @@ impl App {
                 self.chat.open = Some(id);
                 self.chat.creating = false;
                 (self.chat.menu, self.chat.editing, self.chat.unsending) = (None, None, None);
+                (self.chat.roster, self.chat.deleting) = (false, false);
+                self.chat.adding.clear();
                 self.chat.draft = text_editor::Content::new();
                 self.chat.note.clear();
                 self.chat.typed = None;
@@ -335,6 +365,36 @@ impl App {
                     (p.body, p.edited) = (body.clone(), true);
                 }
                 return self.act("PATCH", format!("{post}"), iced_json(&[("body", &body)]));
+            }
+            Msg::Roster => {
+                self.chat.roster = !self.chat.roster;
+                self.chat.deleting = false;
+                self.chat.note.clear();
+            }
+            Msg::Adding(v) => self.chat.adding = v,
+            Msg::AddMember => {
+                let address = self.chat.adding.trim().to_string();
+                if address.is_empty() {
+                    return Task::none();
+                }
+                self.chat.adding.clear();
+                return self.manage("POST", "/members", iced_json(&[("address", &address)]));
+            }
+            Msg::RemoveMember(address) => {
+                let leaving = address == self.mailbox;
+                let task = self.manage("DELETE", "/members", iced_json(&[("address", &address)]));
+                if leaving {
+                    self.close_open_chat();
+                }
+                return task;
+            }
+            Msg::DeleteChat => {
+                if !std::mem::replace(&mut self.chat.deleting, true) {
+                    return Task::none();
+                }
+                let task = self.manage("DELETE", "", iced_json(&[]));
+                self.close_open_chat();
+                return task;
             }
             Msg::Menu(post) => {
                 self.chat.menu = (self.chat.menu != Some(post)).then_some(post);
@@ -522,7 +582,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             button(text(label).size(13)).padding([6, 14]).style(soft(chat.team.folders_tab == folders)).on_press(Message::Chat(Msg::Tab(folders)))
         };
         let header = column![
-            team::card(title(app, g), g, &app.mailbox, &chat.team),
+            team::card(title(app, g), g, &app.mailbox, &chat.team, chat.roster),
             row![tab("Messages", false), tab("Project folders", true), space::horizontal(), call("Voice call", false), call("Video call", true)]
                 .spacing(8)
                 .align_y(Center),
@@ -573,7 +633,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         } else {
             text("Only the admin can post here.").size(13).color(muted()).into()
         };
-        let below: Element<'_, Message> = if chat.team.folders_tab {
+        let below: Element<'_, Message> = if chat.roster {
+            column![members(app, g), container(text(&chat.note).size(12).color(muted())).padding([0, 16])].into()
+        } else if chat.team.folders_tab {
             column![team::folders(&chat.team, &app.mailbox, g.admin, can_post), container(text(&chat.note).size(12).color(muted())).padding([0, 16])].into()
         } else {
             column![
@@ -596,6 +658,38 @@ pub fn view(app: &App) -> Element<'_, Message> {
     };
 
     two_pane(left, right)
+}
+
+/// Who is in the chat, and what can be done about it.
+fn members<'a>(app: &'a App, g: &'a api::Group) -> Element<'a, Message> {
+    let small = |label: &'static str, msg: Msg| button(text(label).size(12)).padding([5, 12]).style(soft(true)).on_press(Message::Chat(msg));
+    let mut list = column![bold(format!("Members ({})", g.members.len())).size(15)].spacing(12);
+    for m in &g.members {
+        let me = *m == app.mailbox;
+        let state = app.chat.team.seen.iter().find(|s| s.mailbox == *m).map_or("offline", |s| s.state.as_str());
+        let name = if me { "You".to_string() } else { crate::domain::person(m) };
+        let who = column![bold(name).size(13), text(format!("{m} · {state}")).size(12).color(muted())].spacing(2);
+        let mut line = row![orb(m, 28), who.width(Fill)].spacing(10).align_y(Center);
+        if g.admin && !me {
+            line = line.push(small("Remove", Msg::RemoveMember(m.clone())));
+        }
+        list = list.push(line);
+    }
+    if g.admin && !g.name.is_empty() {
+        let input = text_input("name@example.com", &app.chat.adding)
+            .on_input(|v| Message::Chat(Msg::Adding(v)))
+            .on_submit(Message::Chat(Msg::AddMember))
+            .padding(8)
+            .style(field);
+        list = list
+            .push(row![input, small("Add", Msg::AddMember)].spacing(8).align_y(Center))
+            .push(text("New members can read earlier messages.").size(12).color(muted()));
+    }
+    let mut end = row![small("Leave chat", Msg::RemoveMember(app.mailbox.clone()))].spacing(8);
+    if g.admin {
+        end = end.push(small(if app.chat.deleting { "Confirm: delete for everyone" } else { "Delete chat" }, Msg::DeleteChat));
+    }
+    scrollable(container(list.push(end)).padding([16, 24])).height(Fill).into()
 }
 
 fn new_chat(app: &App) -> Element<'_, Message> {

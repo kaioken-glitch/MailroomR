@@ -1,5 +1,5 @@
 ; Build the app first: cargo build --release
-#define Version "0.7.3"
+#define Version "0.8.0"
 #define AppName "Mailroom"
 #define Repo "https://github.com/kaioken-glitch/MailroomR"
 

@@ -1,12 +1,28 @@
-MAILROOM TEST RELEASE
+MAILROOM 0.9.0 TEST RELEASE
 
 Please read before installing.
 
-1. This is an early test version. It can have faults and can lose messages.
-2. Use test content only. Mail is not end-to-end encrypted, and whoever runs the server can read it.
-3. The service may be changed, reset or switched off at any time.
-4. Do not use it to send spam, abuse, or anything unlawful. Access can be removed.
-5. The server stores your sign-in email address and your messages in order to run the service.
-6. The software is provided as is, without any warranty.
+1. This is an early test version. It can have faults and can lose messages,
+   files and signed documents. Keep your own copy of anything you upload.
+2. Use test content only. Do not upload real contracts, ID documents, financial
+   details or other people's personal information.
+3. Mailroom is not end-to-end encrypted. Whoever runs the server can read your
+   messages and files.
+4. To run the service, the server stores your sign-in email address, messages,
+   chats, uploaded documents, and the names, roles and times recorded when
+   documents are signed.
+5. Outside providers handle this data for us: Render (hosting), Supabase
+   (database), Postmark or Resend (email) and Google (sign-in confirmation).
+   Some of them may process it outside Kenya.
+6. In a company workspace, mail and files belong to the company.
+7. A signing certificate is a record of what happened in Mailroom. It is not a
+   legal certification or a licensed advanced electronic signature under
+   Kenyan law. Do not rely on it for a binding agreement.
+8. Do not use Mailroom for spam, abuse or anything unlawful. Access can be
+   removed.
+9. The service may be changed, reset or switched off at any time.
+10. The software is provided as is, without warranty, as far as the law allows.
+
+Questions, or to ask for your data to be deleted: support@mailroom.com.de
 
 Choose "I accept the agreement" to continue.

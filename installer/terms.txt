@@ -23,6 +23,6 @@ Please read before installing.
 9. The service may be changed, reset or switched off at any time.
 10. The software is provided as is, without warranty, as far as the law allows.
 
-Questions, or to ask for your data to be deleted: support@mailroom.com.de
+Questions, or to ask for your data to be deleted: limbocyranus@mailroom.com.de
 
 Choose "I accept the agreement" to continue.

@@ -15,13 +15,6 @@ allow_free_mail = true
 open_signup = true
 
 [[workspace]]
-slug = "testco"
-name = "Test Company"
-sign_in = "gmail"
-hosts = []
-owners = ["lightningcyranus@gmail.com"]
-
-[[workspace]]
 slug = "hq"
 name = "Mailroom"
 sign_in = "gmail"

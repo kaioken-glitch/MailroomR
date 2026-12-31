@@ -126,3 +126,10 @@ CREATE TABLE IF NOT EXISTS agreements(workspace text NOT NULL, id text NOT NULL,
   sha_original text NOT NULL, sha_final text NOT NULL DEFAULT '', original bytea NOT NULL, final bytea,
   pages bigint NOT NULL, PRIMARY KEY(workspace,id), UNIQUE(workspace,seq));
 ALTER TABLE mailroom.agreements ENABLE ROW LEVEL SECURITY;
+
+-- Outside-signer links. Only the token's SHA-256 is stored, never the token.
+CREATE TABLE IF NOT EXISTS signing_links(token_hash text PRIMARY KEY, workspace text NOT NULL, agreement_id text NOT NULL,
+  email text NOT NULL, expires bigint NOT NULL, used_at bigint NOT NULL DEFAULT 0,
+  UNIQUE(workspace, agreement_id), FOREIGN KEY(workspace, agreement_id) REFERENCES agreements(workspace, id));
+ALTER TABLE mailroom.signing_links ENABLE ROW LEVEL SECURITY;
+ALTER TABLE agreements ADD COLUMN IF NOT EXISTS c_method text NOT NULL DEFAULT 'google';

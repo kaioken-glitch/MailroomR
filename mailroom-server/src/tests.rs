@@ -660,4 +660,14 @@ fn two_party_contracts_are_signed_declined_sealed_and_checked() {
     assert!(agreements::sign(&db, w, &jane, &second, sig("Jane")).is_err());
     let told = db.one("SELECT COUNT(*) FROM threads WHERE recipient='boss@gmail.com' AND body LIKE '%Wrong rate%'", params![]).unwrap();
     assert_eq!(told, 1);
+
+    // The certificate names the check each signer really passed.
+    let third = agreements::create(&db, w, &boss, "jane@gmail.com", "Offer.pdf", sig("Boss"), &pdf).unwrap();
+    db.execute("UPDATE agreements SET c_method='email_code' WHERE workspace='biz' AND id=$1", params![third]).unwrap();
+    agreements::sign(&db, w, &jane, &third, sig("Jane")).unwrap();
+    let sealed = agreements::file(&db, w, &boss, &third).unwrap();
+    let has = |d: &[u8], t: &str| d.windows(t.len()).any(|x| x == t.as_bytes());
+    assert!(has(&sealed, "Email code: access to this address confirmed"));
+    assert!(has(&sealed, "Google OAuth: account confirmed"));
+    assert!(!has(&a, "Email code:"));
 }

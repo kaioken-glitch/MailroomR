@@ -217,16 +217,16 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &str, sig
     Ok(id)
 }
 
-struct Stored { name: String, initiator: String, cosigner: String, status: String, i_name: String, i_title: String, i_at: i64, sha: String, original: Vec<u8> }
+struct Stored { name: String, initiator: String, cosigner: String, status: String, i_name: String, i_title: String, i_at: i64, sha: String, original: Vec<u8>, c_method: String }
 
 /// The contract, only if the person is one of its two parties.
 fn stored(db: &Connection, w: &Workspace, me: &Me, id: &str) -> Reply<Stored> {
     db.find(
-        "SELECT name, initiator, cosigner, status, i_name, i_title, i_at, sha_original, original
+        "SELECT name, initiator, cosigner, status, i_name, i_title, i_at, sha_original, original, c_method
          FROM agreements WHERE workspace=$1 AND id=$2 AND (initiator=$3 OR cosigner=$3)",
         params![w.slug, id, me.mailbox],
         |r| Ok(Stored { name: r.get(0)?, initiator: r.get(1)?, cosigner: r.get(2)?, status: r.get(3)?, i_name: r.get(4)?,
-            i_title: r.get(5)?, i_at: r.get(6)?, sha: r.get(7)?, original: r.get(8)? }),
+            i_title: r.get(5)?, i_at: r.get(6)?, sha: r.get(7)?, original: r.get(8)?, c_method: r.get(9)? }),
     ).map_err(broken)?.ok_or(MISSING)
 }
 
@@ -271,6 +271,12 @@ fn certificate(w: &Workspace, id: &str, a: &Stored, sig: &Signature, at: i64, au
         ("Co-signer", &a.cosigner, sig.full_name.as_str(), sig.title.as_str(), at),
     ];
     for (role, email, name, title, when) in parties {
+        // Only say what was actually checked. The initiator always signs from the app.
+        let proof = if role == "Co-signer" && a.c_method == "email_code" {
+            "Email code: access to this address confirmed at signing"
+        } else {
+            "Google OAuth: account confirmed at signing"
+        };
         l.extend([
             ("R", 10.0, " ".into()),
             ("B", 12.0, role.into()),
@@ -278,7 +284,7 @@ fn certificate(w: &Workspace, id: &str, a: &Stored, sig: &Signature, at: i64, au
             ("R", 10.0, format!("Name: {name}    Role: {title}")),
             ("R", 10.0, format!("Email: {email}")),
             ("R", 10.0, format!("Signed: {}", eat(when))),
-            ("R", 10.0, "Google OAuth: account confirmed at signing".into()),
+            ("R", 10.0, proof.into()),
         ]);
     }
     l.extend([("R", 10.0, " ".into()), ("B", 12.0, "Audit trail".into())]);

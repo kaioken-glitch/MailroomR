@@ -31,7 +31,9 @@ pub fn mailbox(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
     if base.is_empty() {
         base = "user".into();
     }
-    let reserved = |h: &str| RESERVED.contains(&h) || w.owners.iter().chain(&w.shared).any(|a| local(a) == h);
+    // Only addresses on this domain hold a name: an owner's Gmail must not block their own.
+    let reserved = |h: &str| RESERVED.contains(&h)
+        || w.owners.iter().chain(&w.shared).any(|a| local(a) == h && domain_of(a) == w.domain);
     for n in 1..1000 {
         let handle = if n == 1 { base.clone() } else { format!("{base}{n}") };
         if !own && reserved(&handle) {
@@ -45,6 +47,19 @@ pub fn mailbox(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
         }
     }
     Err((StatusCode::CONFLICT, "No free address for this account"))
+}
+
+/// The sign-in email behind an address people use here. They differ only for a company
+/// that hands out addresses to Google accounts.
+pub fn account(db: &Connection, w: &Workspace, address: &str) -> Reply<Option<String>> {
+    if !w.company_addresses() {
+        return Ok(Some(address.to_string()));
+    }
+    if domain_of(address) != w.domain {
+        return Ok(None);
+    }
+    db.find("SELECT email FROM mailboxes WHERE workspace=$1 AND handle=$2", params![w.slug.as_str(), local(address)], |r| r.get(0))
+        .map_err(broken)
 }
 
 /// Whether someone here reads mail sent to this address.
@@ -74,15 +89,21 @@ pub fn prepare(db: &Connection, w: &Workspace, me: &Me, mut m: Outgoing) -> Repl
         return Err((StatusCode::BAD_REQUEST, "Write a message (up to 100,000 characters)"));
     }
     // A Gmail business has no domain of its own: "here" means someone who has joined it.
-    let here = w.gmail() || domain_of(&m.to) == w.domain;
-    if w.gmail() {
+    let here = match w.domain.is_empty() {
+        true => w.gmail(),
+        false => domain_of(&m.to) == w.domain,
+    };
+    if w.gmail() && w.domain.is_empty() {
         let joined = w.owners.contains(&m.to)
             || db.find("SELECT COUNT(*) FROM memberships WHERE company=$1 AND email=$2 AND status='active'", params![w.slug, m.to], |r| r.get::<i64>(0))
                 .map_err(broken)?.is_some_and(|n: i64| n > 0);
         if !joined {
             return Err((StatusCode::UNPROCESSABLE_ENTITY, "External sending isn't enabled for this workspace yet. Send to someone who has joined it."));
         }
-    } else if here && !exists(db, w, &m.to).map_err(broken)? {
+    } else if here && !(match w.company_addresses() {
+        true => w.shared.contains(&m.to) || super::agreements::member(db, w, &m.to)?,
+        false => exists(db, w, &m.to).map_err(broken)?,
+    }) {
         return Err((StatusCode::NOT_FOUND, "Nobody here has that address"));
     }
     if recent(db, &w.slug, Some(&me.email), "send")? >= SENDS_PER_DAY
@@ -122,7 +143,8 @@ pub async fn send(State(app): Shared, h: HeaderMap, Json(out): Json<Outgoing>) -
     if outside {
         let failed: Fail = (StatusCode::BAD_GATEWAY, "The mail provider didn't accept the message");
         let (mailer, from, to, subject, body) = (app.clone(), me.mailbox.clone(), m.to.clone(), m.subject.clone(), m.body.clone());
-        tokio::task::spawn_blocking(move || mailer.personal_mailer.as_ref().unwrap_or(&mailer.mailer).send(Some(&from), &to, &subject, &body))
+        let company = w.company_addresses();
+        tokio::task::spawn_blocking(move || mailer.personal_mailer.as_ref().filter(|_| !company).unwrap_or(&mailer.mailer).send(Some(&from), &to, &subject, &body))
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r)

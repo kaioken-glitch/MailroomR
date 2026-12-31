@@ -169,7 +169,14 @@ fn tell(db: &Connection, w: &Workspace, from: &str, to: &str, subject: &str, bod
     Ok(())
 }
 
-fn member(db: &Connection, w: &Workspace, email: &str) -> Reply<bool> {
+/// Whether an address belongs to someone who has joined this workspace.
+pub fn member(db: &Connection, w: &Workspace, address: &str) -> Reply<bool> {
+    let Some(email) = super::personal::account(db, w, address)? else { return Ok(false) };
+    joined(db, w, &email)
+}
+
+/// The same question, asked of a sign-in email.
+fn joined(db: &Connection, w: &Workspace, email: &str) -> Reply<bool> {
     let n = db.one("SELECT COUNT(*) FROM memberships WHERE company=$1 AND email=$2 AND status='active'", params![w.slug, email])
         .map_err(broken)?;
     Ok(n > 0 && role(db, w, email)?.is_some() && w.is_company(email))
@@ -205,7 +212,8 @@ pub fn create_outside(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &
     company_only(w, me)?;
     let sig = sig.clean()?;
     let to = normalize(to).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
-    if to == me.mailbox || member(db, w, &to)? {
+    // A colleague's sign-in email counts too: they sign as a member, not by link.
+    if to == me.mailbox || member(db, w, &to)? || (w.company_addresses() && joined(db, w, &to)?) {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "That person is in this workspace. Send it to them as a member."));
     }
     let (id, _) = store(db, w, me, &to, name, &sig, pdf)?;
@@ -454,7 +462,11 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Agreement>> {
             let found = match roles.get(&p.email) {
                 Some(r) => *r,
                 None => {
-                    let r = role(db, w, &p.email)?.unwrap_or("Former member");
+                    let held = match super::personal::account(db, w, &p.email)? {
+                        Some(email) => role(db, w, &email)?,
+                        None => None,
+                    };
+                    let r = held.unwrap_or("Former member");
                     roles.insert(p.email.clone(), r);
                     r
                 }

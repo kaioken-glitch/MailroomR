@@ -33,7 +33,8 @@ pub struct Workspace {
     pub hosts: Vec<String>,
     #[serde(default)]
     pub domain: String,
-    /// "gmail" makes a business of Google accounts: no company domain, people join by invitation only.
+    /// "gmail" makes a business of Google accounts: people join by invitation only. With a `domain`,
+    /// each member also gets an address on it.
     #[serde(default)]
     pub sign_in: String,
     pub owners: Vec<String>,
@@ -98,8 +99,14 @@ pub fn free_mail(email: &str) -> bool { FREE_MAIL.contains(&domain_of(email)) }
 impl Workspace {
     pub fn gmail(&self) -> bool { self.sign_in == "gmail" }
 
-    /// Whether an address counts as one of the company's own. A Gmail business has no domain,
-    /// so everyone it lets in (owners and invited people) counts.
+    /// A company whose members sign in with Google and are written to at an address on its domain.
+    pub fn company_addresses(&self) -> bool { self.gmail() && !self.domain.is_empty() }
+
+    /// Whether this server hands out the addresses on the domain.
+    pub fn assigns_addresses(&self) -> bool { self.personal || self.company_addresses() }
+
+    /// Whether an address counts as one of the company's own. A Google business knows people by
+    /// accounts from anywhere, so everyone it lets in (owners and invited people) counts.
     pub fn is_company(&self, email: &str) -> bool { self.gmail() || domain_of(email) == self.domain }
 }
 
@@ -120,22 +127,29 @@ impl Config {
             config.allow_plain_http = true;
         }
         if config.workspaces.is_empty() { return Err("add at least one [[workspace]]".into()); }
-        let (mut slugs, mut hosts) = (Vec::new(), Vec::new());
+        let (mut slugs, mut hosts, mut domains) = (Vec::new(), Vec::new(), Vec::new());
         for w in &mut config.workspaces {
             w.domain = w.domain.trim().to_lowercase();
             if !["", "gmail"].contains(&w.sign_in.as_str()) {
                 return Err(format!("{}: sign_in can only be \"gmail\"", w.slug));
             }
             if w.gmail() {
-                if w.name.is_none() || w.personal || !w.domain.is_empty() {
-                    return Err(format!("{}: sign_in = \"gmail\" needs a name, no domain and no personal", w.slug));
+                if w.name.is_none() || w.personal {
+                    return Err(format!("{}: sign_in = \"gmail\" needs a name and no personal", w.slug));
                 }
                 w.allow_free_mail = true;
-            } else if FREE_MAIL.contains(&w.domain.as_str()) || !w.domain.contains('.') || w.domain.contains('@') {
+            }
+            if (!w.gmail() || !w.domain.is_empty())
+                && (FREE_MAIL.contains(&w.domain.as_str()) || !w.domain.contains('.') || w.domain.contains('@')) {
                 return Err(format!("{}: '{}' is not a usable company domain", w.slug, w.domain));
             }
             if slugs.contains(&w.slug) { return Err(format!("duplicate workspace '{}'", w.slug)); }
             slugs.push(w.slug.clone());
+            // Incoming mail is filed by domain, so two workspaces can't share one.
+            if !w.domain.is_empty() {
+                if domains.contains(&w.domain) { return Err(format!("domain '{}' is used by two workspaces", w.domain)); }
+                domains.push(w.domain.clone());
+            }
             for h in &mut w.hosts {
                 *h = h.trim().to_lowercase();
                 if hosts.contains(h) { return Err(format!("host '{h}' is listed twice")); }

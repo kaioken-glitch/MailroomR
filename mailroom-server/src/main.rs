@@ -276,7 +276,7 @@ fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
 
 fn session_until(db: &Connection, w: &Workspace, email: &str, expires: i64) -> Reply<String> {
     // The address exists from the first sign-in, so others can write to it straight away.
-    if w.personal {
+    if w.assigns_addresses() {
         personal::mailbox(db, w, email)?;
     }
     let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
@@ -348,7 +348,7 @@ fn identify(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<Me> {
 fn describe(db: &Connection, w: &Workspace, email: String) -> Reply<Option<Me>> {
     let Some(role) = role(db, w, &email)? else { return Ok(None) };
     let external = !w.is_company(&email);
-    let mailbox = if w.personal { personal::mailbox(db, w, &email)? } else { email.clone() };
+    let mailbox = if w.assigns_addresses() { personal::mailbox(db, w, &email)? } else { email.clone() };
     let pending = onboarding::pending(db, w, &email)?;
     Ok(Some(Me { workspace: w.slug.clone(), email, role, external, mailbox, personal: w.personal, pending, mail: true, name: w.name.clone().filter(|_| !w.personal).unwrap_or_default() }))
 }

@@ -43,7 +43,9 @@ pub fn pending(db: &Connection, w: &Workspace, email: &str) -> Reply<bool> {
 /// address typed into an invitation is turned into the account that owns it.
 pub fn sign_in_address(db: &Connection, config: &crate::config::Config, w: &Workspace, address: String) -> Reply<String> {
     let Some((handle, domain)) = address.split_once('@') else { return Ok(address) };
-    let Some(home) = config.workspaces.iter().find(|p| w.gmail() && p.personal && p.domain == domain) else { return Ok(address) };
+    // The same goes for an address this company handed out.
+    let Some(home) = config.workspaces.iter().find(|p| w.gmail() && p.assigns_addresses() && (p.personal || p.slug == w.slug) && p.domain == domain)
+    else { return Ok(address) };
     db.find("SELECT email FROM mailboxes WHERE workspace=$1 AND handle=$2", params![home.slug, handle], |r| r.get(0))
         .map_err(broken)?
         .ok_or((StatusCode::NOT_FOUND, "No one has that Mailroom address. Use their Gmail address."))

@@ -47,7 +47,10 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, new: NewGroup) -> Reply<i
     for raw in &new.members {
         let address = normalize(raw).filter(|a| w.is_company(a));
         let Some(address) = address else { return Err((StatusCode::BAD_REQUEST, "Members need addresses on this server")) };
-        // Company workspaces have no mailbox table entries, so any company address is accepted there.
+        // Company-domain sign-in has no mailbox table entries, so any company address is accepted there.
+        if w.company_addresses() && !super::agreements::member(db, w, &address)? {
+            return Err((StatusCode::NOT_FOUND, "Nobody who has joined has that address"));
+        }
         if w.personal && !personal::exists(db, w, &address).map_err(broken)? {
             return Err((StatusCode::NOT_FOUND, "Someone on that list hasn't signed in to Mailroom yet"));
         }
@@ -81,12 +84,13 @@ pub fn people(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<String>> {
     if w.personal {
         return Ok(Vec::new());
     }
-    db.query(
-        "SELECT email FROM memberships WHERE company=$1 AND status='active' ORDER BY email",
-        params![w.slug],
-        |r| r.get(0),
-    )
-    .map_err(broken)
+    let sql = match w.company_addresses() {
+        true => "SELECT b.handle || '@' || $2::text AS address FROM memberships m
+                 JOIN mailboxes b ON b.workspace=m.company AND b.email=m.email
+                 WHERE m.company=$1 AND m.status='active' ORDER BY address",
+        false => "SELECT email FROM memberships WHERE company=$1 AND status='active' AND $2::text IS NOT NULL ORDER BY email",
+    };
+    db.query(sql, params![w.slug, w.domain], |r| r.get(0)).map_err(broken)
 }
 
 pub async fn get_people(State(app): Shared, h: HeaderMap) -> Reply<Json<Vec<String>>> {
@@ -296,7 +300,11 @@ fn ranks(db: &Connection, w: &Workspace, group: i64) -> Reply<Vec<(String, u8)>>
         .query("SELECT mailbox, admin FROM chat_members WHERE group_id=$1 ORDER BY mailbox", params![group], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(broken)?;
     rows.into_iter().map(|(mailbox, creator)| {
-        let rank = rank(role(db, w, &mailbox)?, creator);
+        let held = match personal::account(db, w, &mailbox)? {
+            Some(email) => role(db, w, &email)?,
+            None => None,
+        };
+        let rank = rank(held, creator);
         Ok((mailbox, rank))
     }).collect()
 }
@@ -331,6 +339,9 @@ pub fn add_member(db: &Connection, w: &Workspace, me: &Me, group: i64, raw: &str
     };
     if w.personal && !personal::exists(db, w, &address).map_err(broken)? {
         return Err((StatusCode::NOT_FOUND, "They haven't signed in to Mailroom yet"));
+    }
+    if w.company_addresses() && !super::agreements::member(db, w, &address)? {
+        return Err((StatusCode::NOT_FOUND, "Nobody who has joined has that address"));
     }
     let members = roster(db, group)?;
     if !members.contains(&address) {

@@ -712,3 +712,84 @@ fn two_party_contracts_are_signed_declined_sealed_and_checked() {
     db.execute("INSERT INTO memberships(company,email,role,status) VALUES ('biz','client@gmail.com','member','active')", params![]).unwrap();
     assert!(agreements::member_may_sign(&db, w, &person("client@gmail.com"), &mail.id).is_err());
 }
+
+const HQ: &str = r#"
+[[workspace]]
+slug = "home"
+hosts = ["127.0.0.1"]
+domain = "mailroom.example"
+owners = ["a@mailroom.example"]
+personal = true
+open_signup = true
+allow_free_mail = true
+
+[[workspace]]
+slug = "hq"
+name = "HQ"
+sign_in = "gmail"
+domain = "hq.mailroom.example"
+hosts = []
+owners = ["boss@gmail.com"]
+"#;
+
+#[test]
+fn a_domain_belongs_to_one_workspace() {
+    assert!(Config::parse(HQ).is_ok());
+    assert!(Config::parse(&HQ.replace("\"hq.mailroom.example\"", "\"Mailroom.Example\"")).is_err());
+    assert!(Config::parse(&HQ.replace("hq.mailroom.example", "gmail.com")).is_err());
+    assert!(Config::parse(&HQ.replace("hq.mailroom.example", "nodot")).is_err());
+}
+
+#[test]
+fn google_members_are_addressed_on_the_company_domain() {
+    let c = Config::parse(HQ).unwrap();
+    let db = test_db();
+    onboarding::setup(&db, &c).unwrap();
+    let w = c.workspaces.iter().find(|w| w.slug == "hq").unwrap();
+    for who in ["mate@gmail.com", "late@gmail.com"] {
+        db.execute("INSERT INTO invites VALUES ('hq',$1,'Member')", params![who]).unwrap();
+        onboarding::add(&db, w, "boss@gmail.com", who, "Member").unwrap();
+    }
+    let person = |e: &str| describe(&db, w, e.into()).unwrap().unwrap();
+    let (boss, mate, late) = (person("boss@gmail.com"), person("mate@gmail.com"), person("late@gmail.com"));
+    onboarding::accept(&db, w, "mate@gmail.com", 1).unwrap();
+    let (at_boss, at_mate) = ("boss@hq.mailroom.example", "mate@hq.mailroom.example");
+    assert_eq!((boss.mailbox.as_str(), mate.mailbox.as_str(), boss.external), (at_boss, at_mate, false));
+    assert_eq!(boss.email, "boss@gmail.com");
+
+    // Mail: colleagues by their company address, everyone else through the provider.
+    let mail = |to: &str| personal::Outgoing { to: to.into(), subject: "Hi".into(), body: "Hello".into() };
+    assert!(!personal::prepare(&db, w, &boss, mail(at_mate)).unwrap().1);
+    assert!(personal::prepare(&db, w, &boss, mail("mate@gmail.com")).unwrap().1);
+    for to in [late.mailbox.as_str(), "nobody@hq.mailroom.example"] {
+        assert!(personal::prepare(&db, w, &boss, mail(to)).is_err(), "{to}");
+    }
+
+    // Chat, contracts and invitations all go by the company address.
+    assert_eq!(chat::people(&db, w, &boss).unwrap(), [at_boss, at_mate]);
+    let new = |to: &str| chat::NewGroup { name: String::new(), members: vec![to.into()], broadcast: false };
+    assert!(chat::create(&db, w, &boss, new("mate@gmail.com")).is_err());
+    assert!(chat::create(&db, w, &boss, new(&late.mailbox)).is_err());
+    let group = chat::create(&db, w, &mate, new(at_boss)).unwrap();
+    let access = chat::access(&db, w, &mate, group).unwrap();
+    assert!(access.titles.contains(&(at_boss.to_string(), "Owner".to_string())));
+    assert!(access.removable.is_empty());
+    let sig = || agreements::Signature { full_name: "Boss".into(), title: "Director".into(), consent: true };
+    let pdf = one_page_pdf();
+    agreements::create(&db, w, &boss, at_mate, "NDA.pdf", sig(), &pdf).unwrap();
+    let listed = agreements::list(&db, w, &boss).unwrap();
+    assert_eq!((listed[0].initiator.role.as_str(), listed[0].cosigner.role.as_str()), ("Owner", "Member"));
+    assert!(agreements::create_outside(&db, w, &boss, "mate@gmail.com", "x.pdf", sig(), &pdf, "https://s").is_err());
+    assert_eq!(onboarding::sign_in_address(&db, &c, w, at_mate.into()).unwrap(), "mate@gmail.com");
+
+    // Outside mail reaches assigned addresses only.
+    let inbound = |to: &str| inbound::Mail {
+        message_id: to.into(), original_recipient: to.into(),
+        from_full: inbound::Address { email: "x@example.com".into(), name: String::new() }, ..Default::default()
+    };
+    assert!(inbound::store(&db, w, None, &inbound(at_mate)).unwrap());
+    assert!(!inbound::store(&db, w, None, &inbound("nobody@hq.mailroom.example")).unwrap());
+
+    // Two Google accounts with one name get different addresses.
+    assert_eq!(personal::mailbox(&db, w, "mate@example.com").unwrap(), "mate2@hq.mailroom.example");
+}

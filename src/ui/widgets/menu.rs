@@ -61,6 +61,10 @@ pub fn menu(app: &App) -> Element<'_, Message> {
         list = list.push(entry(mark(kind(i), 12.0), label, ink(), app.status == i, Message::Status(i)));
     }
     list = list.push(divider());
+    // The open account, ticked, so it is never worked out from the ones missing.
+    let open = text(marquee(&app.open_label(), ADDRESS_WIDTH + 2, app.scroll)).size(12).wrapping(text::Wrapping::None);
+    let current = row![orb(app.mailbox.as_str(), 16), container(open).width(Fill).clip(true), icon(CHECK, TEAL)].spacing(12).align_y(Center);
+    list = list.push(button(current).width(Fill).padding([8, 8]).style(item(true)).on_press(Message::Menu));
     for (i, other) in app.accounts.iter().enumerate() {
         let unread = other.unread();
         let name = text(marquee(&other.label(), ADDRESS_WIDTH + 2, 0)).size(12).wrapping(text::Wrapping::None);

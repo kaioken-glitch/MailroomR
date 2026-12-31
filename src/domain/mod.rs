@@ -25,8 +25,10 @@ pub fn person(from: &str) -> String {
 
 /// Whether the address is on the same company domain as the signed-in mailbox.
 pub fn internal(address: &str, mailbox: &str) -> bool {
+    // Anyone can get an address at these, so sharing one says nothing about the company.
+    const PUBLIC: [&str; 6] = ["gmail.com", "googlemail.com", "yahoo.com", "outlook.com", "hotmail.com", "icloud.com"];
     match (address.rsplit_once('@'), mailbox.rsplit_once('@')) {
-        (Some((_, a)), Some((_, b))) => a.eq_ignore_ascii_case(b),
+        (Some((_, a)), Some((_, b))) => a.eq_ignore_ascii_case(b) && !PUBLIC.iter().any(|p| a.eq_ignore_ascii_case(p)),
         _ => false,
     }
 }
@@ -50,6 +52,7 @@ mod tests {
         assert_eq!(person("jane.doe@acme.co.ke"), "Jane Doe");
         assert_eq!(person("Emma Collins"), "Emma Collins");
         assert!(internal("a@x.de", "b@X.de") && !internal("a@y.de", "b@x.de") && !internal("a@x.de", ""));
+        assert!(!internal("a@gmail.com", "b@Gmail.com"));
         assert_eq!(short_time("2026-12-07 18:10 UTC"), "7 Dec 18:10");
     }
 }

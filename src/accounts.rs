@@ -43,11 +43,22 @@ pub struct Account {
     joining: Option<crate::ui::screens::onboarding::Join>,
 }
 
+fn label(personal: bool, workspace: &str, mailbox: &str) -> String {
+    let place = if personal || workspace.is_empty() { "Personal" } else { workspace };
+    format!("{place} \u{b7} {mailbox}")
+}
+
+impl App {
+    /// The open account's line in the switcher.
+    pub fn open_label(&self) -> String {
+        label(self.personal, &self.workspace, &self.mailbox)
+    }
+}
+
 impl Account {
     /// The line shown in the account switcher.
     pub fn label(&self) -> String {
-        let place = if self.personal || self.workspace.is_empty() { "Personal" } else { &self.workspace };
-        format!("{place} \u{b7} {}", self.mailbox)
+        label(self.personal, &self.workspace, &self.mailbox)
     }
 
     pub fn unread(&self) -> usize {

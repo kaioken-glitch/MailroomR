@@ -64,6 +64,14 @@ fn addresses<'a>(email: &'a Value, field: &str) -> impl Iterator<Item = &'a str>
     email[field].as_array().into_iter().flatten().filter_map(Value::as_str)
 }
 
+/// Resend's own DMARC pass, for the address shown as the sender. These fields come from
+/// Resend's API, not from the message. A missing result is not a pass.
+fn passed(email: &Value, sender: &str) -> bool {
+    let shown = text(&email["headers"]["from"]);
+    let shown = shown.rsplit_once('<').map_or(shown.as_str(), |(_, a)| a.trim_end_matches('>'));
+    email["authentication"]["dmarc"] == "pass" && shown.trim().eq_ignore_ascii_case(sender)
+}
+
 /// One copy per recipient at one of our domains, in the shape the inbox already stores.
 pub fn copies(email: &Value, ours: &[String]) -> Vec<inbound::Mail> {
     let from = text(&email["from"]);
@@ -85,6 +93,7 @@ pub fn copies(email: &Value, ours: &[String]) -> Vec<inbound::Mail> {
         subject: text(&email["subject"]),
         text_body: text(&email["text"]),
         html_body: text(&email["html"]),
+        passed: passed(email, &address),
         ..Default::default()
     }).collect()
 }
@@ -102,6 +111,9 @@ fn fetch(key: &str, id: &str) -> Result<Value, String> {
 fn store(app: &App, email: &Value) -> (StatusCode, &'static str) {
     let ours: Vec<String> = app.config.workspaces.iter().filter(|w| !w.domain.is_empty()).map(|w| w.domain.clone()).collect();
     let mut kept = false;
+    // Keeps "Resend sent no result" apart from "the check failed" in the server log.
+    let result = |check: &str| email["authentication"][check].as_str().unwrap_or("missing").to_string();
+    println!("Received mail checks: spf={} dkim={} dmarc={}", result("spf"), result("dkim"), result("dmarc"));
     for mail in copies(email, &ours) {
         let (status, result) = inbound::store_for(app, &mail);
         if status != StatusCode::OK {

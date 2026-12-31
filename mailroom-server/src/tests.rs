@@ -524,6 +524,21 @@ fn resend_mail_is_split_by_our_recipients() {
 }
 
 #[test]
+fn resend_mail_is_verified_only_by_a_dmarc_pass_for_the_shown_sender() {
+    let passed = |dmarc: serde_json::Value, shown: &str| {
+        let email = serde_json::json!({
+            "id": "e1", "from": "jane@example.com", "headers": { "from": shown },
+            "to": ["ann@mailroom.com.de"], "authentication": { "dmarc": dmarc }
+        });
+        resend::copies(&email, &["mailroom.com.de".to_string()])[0].passed
+    };
+    assert!(passed("pass".into(), "Jane <Jane@example.com>"));
+    assert!(!passed("fail".into(), "jane@example.com"));
+    assert!(!passed(serde_json::Value::Null, "jane@example.com"));
+    assert!(!passed("pass".into(), "Boss <boss@bank.com>"));
+}
+
+#[test]
 fn messages_change_only_as_allowed() {
     let c = Config::parse(&TOML.replace("[[workspace]]", "[[workspace]]\npersonal = true\nopen_signup = true")).unwrap();
     let w = c.by_host("acme.mail.example").unwrap();

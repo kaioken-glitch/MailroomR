@@ -21,6 +21,9 @@ pub struct Mail {
     pub text_body: String,
     pub html_body: String,
     pub headers: Vec<Header>,
+    /// Set by our own code from the provider's checks, never read from the request.
+    #[serde(skip)]
+    pub passed: bool,
 }
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "PascalCase")]
@@ -113,7 +116,7 @@ pub fn store(db: &Connection, w: &Workspace, mail_from: Option<&str>, mail: &Mai
     db.execute(
         "INSERT INTO threads(workspace, sender, company, subject, body, sent_at, verified, recipient, message_id)
          VALUES ($1,$2,$3,$4,$5,to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI \"UTC\"'),$6,$7,$8) ON CONFLICT DO NOTHING",
-        params![w.slug, name, sender, subject, body, verified(&mail.headers, &sender), recipient, mail.message_id],
+        params![w.slug, name, sender, subject, body, mail.passed || verified(&mail.headers, &sender), recipient, mail.message_id],
     )?;
     Ok(true)
 }

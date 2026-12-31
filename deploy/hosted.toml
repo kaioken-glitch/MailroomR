@@ -16,7 +16,7 @@ open_signup = true
 
 [[workspace]]
 slug = "hq"
-name = "Mailroom"
+name = "MailroomR"
 sign_in = "gmail"
 domain = "hq.mailroom.com.de"
 hosts = []

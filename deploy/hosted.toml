@@ -20,3 +20,11 @@ name = "Test Company"
 sign_in = "gmail"
 hosts = []
 owners = ["lightningcyranus@gmail.com"]
+
+[[workspace]]
+slug = "hq"
+name = "Mailroom"
+sign_in = "gmail"
+domain = "hq.mailroom.com.de"
+hosts = []
+owners = ["lightningcyranus@gmail.com"]

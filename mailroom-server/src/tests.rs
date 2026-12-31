@@ -670,4 +670,30 @@ fn two_party_contracts_are_signed_declined_sealed_and_checked() {
     assert!(has(&sealed, "Email code: access to this address confirmed"));
     assert!(has(&sealed, "Google OAuth: account confirmed"));
     assert!(!has(&a, "Email code:"));
+
+    // An outside signer gets a link. Only its hash is stored, and a new one replaces it.
+    let server = "https://example.test/w/biz";
+    let out = |to: &str| agreements::create_outside(&db, w, &boss, to, "Reservation.pdf", sig("Boss"), &pdf, server);
+    assert!(out("jane@gmail.com").is_err());
+    assert!(out("boss@gmail.com").is_err());
+    assert!(out("not an address").is_err());
+    let token = |body: &str| body.split("/s/").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
+    let mail = out("Client@Gmail.com").unwrap();
+    assert_eq!(mail.to, "client@gmail.com");
+    let first = token(&mail.body);
+    assert!(agreements::link_is_open(&db, &first).unwrap());
+    assert_eq!(db.one("SELECT COUNT(*) FROM signing_links WHERE token_hash=$1", params![first]).unwrap(), 0);
+    assert!(agreements::link(&db, w, &jane, &mail.id, server).is_err());
+    let second = token(&agreements::link(&db, w, &boss, &mail.id, server).unwrap().body);
+    assert!(!agreements::link_is_open(&db, &first).unwrap());
+    assert!(agreements::link_is_open(&db, &second).unwrap());
+    db.execute("UPDATE signing_links SET expires=0 WHERE agreement_id=$1", params![mail.id]).unwrap();
+    assert!(!agreements::link_is_open(&db, &second).unwrap());
+    let listed = agreements::list(&db, w, &boss).unwrap();
+    assert_eq!(listed[0].cosigner.role, "Outside signer");
+    assert!(agreements::link(&db, w, &boss, &third, server).is_err());
+    // Even if the client later joins, an outside signature can't be given from the app.
+    db.execute("INSERT INTO invites VALUES ('biz','client@gmail.com','Member')", params![]).unwrap();
+    db.execute("INSERT INTO memberships(company,email,role,status) VALUES ('biz','client@gmail.com','member','active')", params![]).unwrap();
+    assert!(agreements::member_may_sign(&db, w, &person("client@gmail.com"), &mail.id).is_err());
 }

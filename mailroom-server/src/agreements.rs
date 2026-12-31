@@ -1,14 +1,16 @@
 //! Two-party contracts between members of one company workspace. The upload is kept untouched;
 //! once both have signed, a Certificate of Completion page is appended and both get that file.
-use super::{broken, config::Workspace, now, recent, record, role, session, workspace, Fail, Me, Reply, Shared};
+use super::{broken, config::{normalize, Workspace}, now, recent, record, role, session, workspace, Fail, Me, Reply, Shared};
 use crate::{db::Connection, params};
 use axum::{body::Bytes, extract::{Path, State}, http::{header, HeaderMap, StatusCode}, Json};
+use rand::{distributions::Alphanumeric, rngs::OsRng, Rng};
 use lopdf::{content::{Content, Operation}, dictionary, Document, Object, Stream};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 
 const PER_DAY: i64 = 20;
+const LINK_SECONDS: i64 = 7 * 86_400;
 const MISSING: Fail = (StatusCode::NOT_FOUND, "No such contract");
 const BAD: Fail = (StatusCode::BAD_REQUEST, "Bad request");
 const UNREADABLE: Fail = (StatusCode::BAD_REQUEST, "That PDF can't be used. It may be damaged or password protected.");
@@ -188,6 +190,72 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &str, sig
     if to == me.mailbox || !member(db, w, &to)? {
         return Err((StatusCode::UNPROCESSABLE_ENTITY, "Choose another member who has joined this workspace"));
     }
+    let (id, name) = store(db, w, me, &to, name, &sig, pdf)?;
+    let body = format!("{} has signed {name} and asks for your signature. Open Contracts to review it. Contract {id}.", sig.full_name);
+    tell(db, w, &me.mailbox, &to, &format!("Signature requested: {name}"), &body, "")?;
+    Ok(id)
+}
+
+/// The email with the signing link, to be sent once the database is released.
+#[derive(Debug)]
+pub struct LinkMail { pub id: String, pub to: String, pub subject: String, pub body: String }
+
+/// Like `create`, for someone outside the workspace, who gets a link by email instead.
+pub fn create_outside(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &str, sig: Signature, pdf: &[u8], server: &str) -> Reply<LinkMail> {
+    company_only(w, me)?;
+    let sig = sig.clean()?;
+    let to = normalize(to).ok_or((StatusCode::BAD_REQUEST, "Enter a valid email address"))?;
+    if to == me.mailbox || member(db, w, &to)? {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "That person is in this workspace. Send it to them as a member."));
+    }
+    let (id, _) = store(db, w, me, &to, name, &sig, pdf)?;
+    db.execute("UPDATE agreements SET c_method='email_code' WHERE workspace=$1 AND id=$2", params![w.slug, id]).map_err(broken)?;
+    link(db, w, me, &id, server)
+}
+
+/// Issues a new link for a waiting outside signature. Any earlier link stops working.
+pub fn link(db: &Connection, w: &Workspace, me: &Me, id: &str, server: &str) -> Reply<LinkMail> {
+    company_only(w, me)?;
+    let a = stored(db, w, me, id)?;
+    if a.initiator != me.mailbox || a.c_method != "email_code" || a.status != "pending" {
+        return Err((StatusCode::CONFLICT, "There is no outside signature waiting on this contract"));
+    }
+    if recent(db, &w.slug, Some(&me.email), "signing_link")? >= PER_DAY {
+        return Err((StatusCode::TOO_MANY_REQUESTS, "Daily signing link limit reached"));
+    }
+    let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
+    db.execute(
+        "INSERT INTO signing_links(token_hash, workspace, agreement_id, email, expires) VALUES ($1,$2,$3,$4,$5)
+         ON CONFLICT(workspace, agreement_id) DO UPDATE SET token_hash=excluded.token_hash, expires=excluded.expires, used_at=0",
+        params![hex(token.as_bytes()), w.slug, id, a.cosigner, now() + LINK_SECONDS],
+    ).map_err(broken)?;
+    record(db, &w.slug, &me.email, "signing_link")?;
+    note(db, w, id, &me.mailbox, "link issued", &a.sha, &a.sha)?;
+    let subject = format!("{} asks you to sign {}", a.i_name, a.name);
+    let body = format!("{} ({}) asks you to sign {}.\n\nOpen this link: {server}/s/{token}\n\nThe link expires in 7 days. If you weren't expecting this, ignore this email.",
+        a.i_name, a.initiator, a.name);
+    Ok(LinkMail { id: id.into(), to: a.cosigner, subject, body })
+}
+
+/// Whether a token opens a contract that still waits for its signature.
+pub fn link_is_open(db: &Connection, token: &str) -> Reply<bool> {
+    let n = db.one(
+        "SELECT COUNT(*) FROM signing_links l JOIN agreements a ON a.workspace=l.workspace AND a.id=l.agreement_id
+         WHERE l.token_hash=$1 AND l.expires>$2 AND l.used_at=0 AND a.status='pending'",
+        params![hex(token.as_bytes()), now()],
+    ).map_err(broken)?;
+    Ok(n > 0)
+}
+
+/// An outside signature can't be given from inside the app, or the certificate would name the wrong check.
+pub fn member_may_sign(db: &Connection, w: &Workspace, me: &Me, id: &str) -> Reply<()> {
+    if waiting(db, w, me, id)?.c_method == "email_code" {
+        return Err((StatusCode::CONFLICT, "This contract must be signed from its emailed link"));
+    }
+    Ok(())
+}
+
+fn store(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &str, sig: &Signature, pdf: &[u8]) -> Reply<(String, String)> {
     if !pdf.starts_with(b"%PDF-") || pdf.len() > super::contracts::MAX_PDF {
         return Err((StatusCode::BAD_REQUEST, "Attach a PDF of up to 5 MB"));
     }
@@ -212,9 +280,7 @@ pub fn create(db: &Connection, w: &Workspace, me: &Me, to: &str, name: &str, sig
     for action in ["created", "signed", "sent"] {
         note(db, w, &id, &me.mailbox, action, &sha, &sha)?;
     }
-    let body = format!("{} has signed {name} and asks for your signature. Open Contracts to review it. Contract {id}.", sig.full_name);
-    tell(db, w, &me.mailbox, &to, &format!("Signature requested: {name}"), &body, "")?;
-    Ok(id)
+    Ok((id, name.to_string()))
 }
 
 struct Stored { name: String, initiator: String, cosigner: String, status: String, i_name: String, i_title: String, i_at: i64, sha: String, original: Vec<u8>, c_method: String }
@@ -350,7 +416,7 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Agreement>> {
     company_only(w, me)?;
     let mut all: Vec<Agreement> = db.query(
         "SELECT id, name, status, reason, pages, created, completed, sha_original, sha_final,
-                initiator, i_name, i_title, i_at, cosigner, c_name, c_title, c_at
+                initiator, i_name, i_title, i_at, cosigner, c_name, c_title, c_at, c_method
          FROM agreements WHERE workspace=$1 AND (initiator=$2 OR cosigner=$2) ORDER BY seq DESC LIMIT 200",
         params![w.slug, me.mailbox],
         |r| {
@@ -358,9 +424,13 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Agreement>> {
                 Ok(Party { email: r.get(at)?, name: r.get(at + 1)?, title: r.get(at + 2)?, role: String::new(), signed_at: r.get(at + 3)? })
             };
             let initiator = party(9)?;
+            let mut cosigner = party(13)?;
+            if r.get::<String>(17)? == "email_code" {
+                cosigner.role = "Outside signer".into();
+            }
             Ok(Agreement { id: r.get(0)?, name: r.get(1)?, status: r.get(2)?, reason: r.get(3)?, pages: r.get(4)?,
                 created: r.get(5)?, completed: r.get(6)?, sha_original: r.get(7)?, sha_final: r.get(8)?,
-                initiated: initiator.email == me.mailbox, initiator, cosigner: party(13)?, audit: Vec::new() })
+                initiated: initiator.email == me.mailbox, initiator, cosigner, audit: Vec::new() })
         },
     ).map_err(broken)?;
     // A fixed number of round trips however long the list is.
@@ -378,6 +448,9 @@ pub fn list(db: &Connection, w: &Workspace, me: &Me) -> Reply<Vec<Agreement>> {
     for a in &mut all {
         a.audit = trail.remove(&a.id).unwrap_or_default();
         for p in [&mut a.initiator, &mut a.cosigner] {
+            if !p.role.is_empty() {
+                continue;
+            }
             let found = match roles.get(&p.email) {
                 Some(r) => *r,
                 None => {
@@ -448,12 +521,52 @@ pub async fn post(State(app): Shared, h: HeaderMap, body: Bytes) -> Reply<String
 
 pub async fn post_sign(State(app): Shared, h: HeaderMap, Path(id): Path<String>, Json(s): Json<Sign>) -> Reply<String> {
     let (w, me) = who(&app, &h)?;
-    waiting(&app.db.lock().unwrap(), w, &me, &id)?;
+    member_may_sign(&app.db.lock().unwrap(), w, &me, &id)?;
     confirm(&app, &me, s.google).await?;
     let db = app.db.lock().unwrap();
     let me = session(&db, w, &h)?;
     sign(&db, w, &me, &id, s.signature)?;
     Ok("signed".into())
+}
+
+/// Emails a signing link. The contract is already saved, so a failed send can be retried.
+async fn deliver(app: std::sync::Arc<super::App>, mail: LinkMail) -> Reply<String> {
+    let LinkMail { id, to, subject, body } = mail;
+    let failed = (StatusCode::BAD_GATEWAY, "Saved, but the email didn't send. Send the link again.");
+    let sent = tokio::task::spawn_blocking(move || app.mailer.send(None, &to, &subject, &body)).await;
+    sent.map_err(|e| e.to_string()).and_then(|r| r)
+        .map_err(|e| { eprintln!("could not email the signing link for {id}: {e}"); failed })?;
+    Ok(id)
+}
+
+/// Same body as `post`, for a signer outside the workspace.
+pub async fn post_outside(State(app): Shared, h: HeaderMap, body: Bytes) -> Reply<String> {
+    let (w, me) = who(&app, &h)?;
+    let split = body.iter().position(|&b| b == b'\n').ok_or(BAD)?;
+    let new: New = serde_json::from_slice(&body[..split]).map_err(|_| BAD)?;
+    let signature = new.signature.clean()?;
+    confirm(&app, &me, new.google).await?;
+    let mail = {
+        let db = app.db.lock().unwrap();
+        let me = session(&db, w, &h)?;
+        create_outside(&db, w, &me, &new.to, &new.name, signature, &body[split + 1..], &app.config.address(w))?
+    };
+    deliver(app.clone(), mail).await
+}
+
+pub async fn post_link(State(app): Shared, h: HeaderMap, Path(id): Path<String>) -> Reply<String> {
+    let (w, me) = who(&app, &h)?;
+    let mail = link(&app.db.lock().unwrap(), w, &me, &id, &app.config.address(w))?;
+    deliver(app.clone(), mail).await
+}
+
+/// What the emailed link shows until phone signing is built. It reveals nothing about the contract.
+pub async fn get_link(State(app): Shared, Path(token): Path<String>) -> Reply<String> {
+    Ok(if link_is_open(&app.db.lock().unwrap(), &token)? {
+        "This signing link is valid. Signing from your phone isn't available yet."
+    } else {
+        "This signing link has expired or isn't valid. Ask the sender for a new one."
+    }.into())
 }
 
 pub async fn post_decline(State(app): Shared, h: HeaderMap, Path(id): Path<String>, Json(d): Json<Decline>) -> Reply<String> {

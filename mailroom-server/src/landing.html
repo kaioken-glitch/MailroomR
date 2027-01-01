@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mailroom: download and guide</title>
+<meta name="description" content="Download Mailroom for Windows, macOS or Linux, join a company workspace and learn how it works.">
+<style>
+:root{color-scheme:light dark;--bg:#eef3f2;--card:#fff;--ink:#10201e;--soft:#4d615e;--line:#c9d6d3;--teal:#0f766e}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1716;--card:#16211f;--ink:#eaefee;--soft:#9fb0ad;--line:#2a3a37;--teal:#2dd4bf}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.65 "Segoe UI",system-ui,sans-serif}
+main,header,footer{max-width:820px;margin:auto;padding:0 22px}
+h1,h2{font-family:"Bricolage Grotesque","Segoe UI",sans-serif;line-height:1.1}
+h1{font-size:clamp(2.4rem,8vw,4.2rem);margin:48px 0 16px}h2{font-size:1.9rem;margin:64px 0 12px;padding-top:24px;border-top:2px solid var(--ink)}
+h3{margin:26px 0 4px;font-size:1.1rem}a{color:var(--teal)}p,li{max-width:68ch}
+nav a{margin-right:18px}
+.slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:2px;background:var(--ink);border:2px solid var(--ink);margin:24px 0}
+.slots a{background:var(--card);padding:18px;text-decoration:none;color:var(--ink)}
+.slots b{display:block;font-size:1.2rem;color:var(--teal)}.slots span{color:var(--soft);font-size:.92rem}
+.slots a.mine{background:var(--teal);color:var(--bg)}.slots a.mine b,.slots a.mine span{color:var(--bg)}
+a:focus-visible,summary:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+.note{border-left:4px solid var(--teal);padding:4px 16px;background:var(--card)}
+details{border-bottom:1px solid var(--line);padding:10px 0}summary{cursor:pointer;font-weight:600}
+code{overflow-wrap:anywhere;font-size:.85em}footer{color:var(--soft);padding-block:40px;font-size:.9rem}
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@700&display=swap" rel="stylesheet">
+</head><body>
+<header><h1>Mail, chat and signed documents for your team, in one desktop app</h1>
+<p>Mailroom gives you a personal inbox and, when someone invites you, a company workspace with its own addresses, conversations, project folders and PDF contracts.</p>
+<nav><a href="#get">Download</a><a href="#join">Accept an invitation</a><a href="#docs">Guide</a><a href="#help">Questions</a></nav></header>
+<main>
+<p class="note">Version 0.9.0 is an early test release. It is not end-to-end encrypted and can lose data. Use test content only and keep your own copies.</p>
+
+<h2 id="get">Download Mailroom</h2>
+<div class="slots" id="slots"></div>
+<h3>Install on Windows (64-bit)</h3>
+<p>Run the setup file. It installs for your account only, so it needs no administrator password. If SmartScreen appears, choose <b>More info</b>, then <b>Run anyway</b>.</p>
+<h3>Install on macOS</h3>
+<p>Pick Apple silicon for M-series Macs or Intel for older ones (Apple menu, About This Mac). Unzip and move Mailroom to Applications. The app is not notarised by Apple, so the first launch is blocked: open System Settings, Privacy &amp; Security, and choose <b>Open Anyway</b>.</p>
+<h3>Install on Linux (x64)</h3>
+<p>Extract the archive, open a terminal in the <code>Mailroom</code> folder and run <code>./install.sh</code>. Mailroom then appears in your applications menu.</p>
+<p>There is no phone or tablet app.</p>
+
+<h2 id="join">Accept an invitation</h2>
+<ol><li>Install Mailroom using the file for your computer.</li>
+<li>Choose <b>Continue with Google</b> and use the exact address your invitation was sent to.</li>
+<li>Press <b>Join</b> on the invitation at the top of the app.</li>
+<li>Read and accept the company policy.</li></ol>
+<p>Nothing at the top of the app? You are probably signed in with a different Google account. If the invitation was withdrawn, ask the person who sent it to invite you again.</p>
+
+<h2 id="docs">Guide</h2>
+<h3>Your inboxes</h3>
+<p>A personal inbox has an address at <b>@mailroom.com.de</b>. A company workspace can give you a second address on the company’s own domain. Switch between them from the account menu. You can write to ordinary addresses such as Gmail, and they can reply.</p>
+<h3>Workspaces and roles</h3>
+<p>People join a company workspace by invitation, as a member or with more responsibility. Owners and admins manage who belongs. Mail and files in a workspace belong to the company.</p>
+<h3>Chat and project folders</h3>
+<p>Start a conversation with colleagues or a group, react to messages, and edit or delete your own. Folders keep a project’s material beside its conversation.</p>
+<h3>Contracts</h3>
+<p>Two members of a workspace can sign a PDF. Each confirms with Google, and Mailroom produces a Certificate of Completion. <b>Verify Signed PDF</b> checks a file against what was sealed.</p>
+<p class="note">The certificate records what happened in Mailroom. It is not a legal certification or a licensed advanced electronic signature under Kenyan law.</p>
+<h3>Your privacy</h3>
+<p>The server stores your sign-in address, messages, chats, documents and signing records, and whoever runs it can read them. Render (hosting), Supabase (database), Postmark or Resend (email) and Google (sign-in) handle data to run the service, possibly outside Kenya.</p>
+
+<h2 id="help">Questions</h2>
+<details><summary>Why is the first sign-in slow?</summary><p>The server sleeps when idle and can take about a minute to wake. Wait, then try again.</p></details>
+<details><summary>Why do I have to sign in each time I open the app?</summary><p>Mailroom does not yet keep you signed in after you close it.</p></details>
+<details><summary>Can someone outside my workspace sign a contract?</summary><p>Not yet.</p></details>
+<details><summary>How do I check the Windows download?</summary><p>In PowerShell run <code>Get-FileHash</code> on the file. The SHA-256 should be <code>c6ce313def7f363b2abd37718475f93ee29645d8e27cbc73a411af3c6ac93771</code>.</p></details>
+<details><summary>How do I get help or have my data deleted?</summary><p>Write to <a href="mailto:limbocyranus@mailroom.com.de">limbocyranus@mailroom.com.de</a>.</p></details>
+</main><footer>Mailroom is provided as is, without warranty, as far as the law allows.</footer>
+<script>
+const base="https://github.com/kaioken-glitch/MailroomR/releases/download/v0.9.0/";
+const u=navigator.userAgent,os=/Android|iPhone|iPad/.test(u)?"":/Win/.test(u)?"win":/Mac/.test(u)?"mac":/Linux/.test(u)?"lin":"";
+for(const [k,name,info,file] of [["win","Windows","64-bit setup, about 10 MB","Mailroom-Setup-0.9.0.exe"],["mac","macOS, Apple silicon","M-series Macs, zip","Mailroom-macos-apple-silicon.zip"],["mac","macOS, Intel","Intel Macs, zip","Mailroom-macos-intel.zip"],["lin","Linux","x64, tar.gz","Mailroom-linux-x64.tar.gz"]]){
+const a=document.createElement("a");a.href=base+file;a.className=k===os?"mine":"";a.innerHTML="<b>"+name+"</b><span>"+info+"</span>";document.getElementById("slots").append(a)}
+</script></body></html>

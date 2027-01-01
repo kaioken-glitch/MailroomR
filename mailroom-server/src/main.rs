@@ -234,6 +234,10 @@ fn visible(w: &Workspace, me: &Me, recipient: &str) -> bool {
     recipient == me.mailbox || (!me.external && w.shared.iter().any(|s| s == recipient))
 }
 
+async fn landing() -> axum::response::Html<&'static str> {
+    axum::response::Html(include_str!("landing.html"))
+}
+
 async fn health() -> Json<Health> {
     Json(Health { ok: true, service: "mailroom-server" })
 }
@@ -547,6 +551,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = Mutex::new(db);
     let app = Router::new()
         .route("/health", get(health))
+        .route("/", get(landing))
+        .route("/download", get(landing))
         .route("/threads", get(threads))
         .route("/send", post(personal::send))
         .route("/sent", get(personal::sent))

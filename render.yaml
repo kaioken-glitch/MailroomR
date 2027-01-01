@@ -1,0 +1,28 @@
+# Render Blueprint for the hosted Mailroom server.
+# "name" must match the existing Render service, or Render creates a second one.
+services:
+  - type: web
+    name: mailroomr
+    runtime: rust
+    branch: business-test
+    buildCommand: cargo build --release --locked --manifest-path mailroom-server/Cargo.toml
+    startCommand: ./mailroom-server/target/release/mailroom-server
+    healthCheckPath: /health
+    envVars:
+      - key: MAILROOM_CONFIG
+        value: deploy/hosted.toml
+      # Secrets stay in the Render dashboard. Never put values here.
+      - key: DATABASE_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: MAIL_API_KEY
+        sync: false
+      - key: MAIL_PROVIDER
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: RESEND_WEBHOOK_SECRET
+        sync: false

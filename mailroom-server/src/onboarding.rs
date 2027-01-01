@@ -154,7 +154,7 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-const DOWNLOAD: &str = "https://github.com/kaioken-glitch/MailroomR/releases";
+const DOWNLOAD: &str = "https://mailroomr.onrender.com/download";
 
 /// Subject, plain text and HTML of the invitation email.
 pub fn email(company: &str, by: &str, to: &str, role: &str, server: &str) -> (String, String, String) {

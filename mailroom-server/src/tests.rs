@@ -764,3 +764,24 @@ fn report_choices_are_allowlisted_and_kept_per_quarter() {
     assert!(q2.choice.is_none());
     assert!(load(&db, "beta", last).unwrap().choice.is_none());
 }
+
+#[test]
+fn a_closed_quarter_is_frozen_once() {
+    use crate::reports::{freeze, render, save, Choice};
+    let db = test_db();
+    db.execute("INSERT INTO companies VALUES ('acme','Acme </script>')", params![]).unwrap();
+    let choice = Choice { template: "bar_race".into(), metrics: vec!["messages_sent".into()], recipient: "a@b.co".into() };
+    let last = 1_806_526_799;
+    save(&db, "acme", "a@b.co", &choice, last).unwrap();
+    let send = |at: i64| { db.execute("INSERT INTO sent(workspace, owner, recipient, subject, body, at) VALUES ('acme','a','b','s','t',$1)", params![at]).unwrap(); };
+    send(last);
+    send(last + 1);
+    freeze(&db, last).unwrap();
+    assert_eq!(db.one("SELECT count(*) FROM report_snapshots", params![]).unwrap(), 0);
+    freeze(&db, last + 1).unwrap();
+    send(last);
+    freeze(&db, last + 2).unwrap();
+    let data = db.find("SELECT data FROM report_snapshots", params![], |r| r.get::<String>(0)).unwrap().unwrap();
+    assert!(data.contains("[0,0,1]"), "{data}");
+    assert!(!render("bar_race", &data).contains("Acme </script>"));
+}

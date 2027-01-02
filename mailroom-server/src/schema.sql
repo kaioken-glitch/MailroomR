@@ -150,3 +150,8 @@ CREATE TABLE IF NOT EXISTS report_schedules(company text NOT NULL, period text N
   template text NOT NULL, metrics text NOT NULL, recipient text NOT NULL, updated_by text NOT NULL, updated bigint NOT NULL,
   PRIMARY KEY(company,period));
 ALTER TABLE mailroom.report_schedules ENABLE ROW LEVEL SECURITY;
+
+-- Figures frozen at quarter close. Only the link token's hash is stored.
+CREATE TABLE IF NOT EXISTS report_snapshots(company text NOT NULL, period text NOT NULL, template text NOT NULL, recipient text NOT NULL,
+  data text NOT NULL, token_hash text, expires bigint NOT NULL DEFAULT 0, sent_at bigint NOT NULL DEFAULT 0, PRIMARY KEY(company,period));
+ALTER TABLE mailroom.report_snapshots ENABLE ROW LEVEL SECURITY;

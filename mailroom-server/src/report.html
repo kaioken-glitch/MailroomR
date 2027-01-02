@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Quarterly report</title>
+<style>body{margin:0;padding:24px;background:#0f1416;color:#e8eeee;font:16px system-ui,sans-serif}main{max-width:640px;margin:auto}
+.card{background:#182023;border-radius:12px;padding:24px;margin:16px 0}b{display:block;font-size:48px;color:#2dd4bf}
+.bar{height:12px;border-radius:6px;background:#2dd4bf;width:0;transition:width .8s}button{background:#182023;color:inherit;border:0;border-radius:8px;padding:8px 16px}</style>
+<main><h1 id="h"></h1><p id="s"></p><div id="v"></div><button id="again">Replay</button></main>
+<script type="application/json" id="d">__DATA__</script>
+<script>
+const T="__TEMPLATE__",D=JSON.parse(document.getElementById("d").textContent),$=i=>document.getElementById(i);
+const add=(p,t,x)=>{const e=document.createElement(t);if(x!==undefined)e.textContent=x;p.appendChild(e);return e};
+const sum=a=>a.reduce((x,y)=>x+y,0);let run=0;
+$("h").textContent=D.company+" \u00b7 "+D.period;
+function card(label){const c=add($("v"),"div");c.className="card";add(c,"span",label);return c}
+function count(el,to){const s=performance.now(),me=run;(function step(t){if(me!==run)return;const p=Math.max(0,Math.min((t-s)/1200,1));el.textContent=Math.round(to*p);if(p<1)requestAnimationFrame(step)})(s)}
+function month(i){$("v").replaceChildren();$("s").textContent=D.months[i];
+ if(T==="monthly_spotlight"){D.metrics.forEach(m=>count(add(card(m.label),"b"),m.values[i]));return}
+ const max=Math.max(1,...D.metrics.map(m=>sum(m.values)));
+ D.metrics.map(m=>[m.label,sum(m.values.slice(0,i+1)),sum(m.values.slice(0,i))]).sort((a,b)=>b[1]-a[1]).forEach(([l,n,was])=>{
+  const c=card(l+": "+n),bar=add(c,"div");bar.className="bar";bar.style.width=100*was/max+"%";bar.offsetWidth;bar.style.width=100*n/max+"%"})}
+function play(){const me=++run;$("v").replaceChildren();
+ if(T==="kpi_counter"){$("s").textContent="Quarter totals";D.metrics.forEach(m=>count(add(card(m.label),"b"),sum(m.values)));return}
+ [0,1,2].forEach(i=>setTimeout(()=>me===run&&month(i),i*2000))}
+$("again").onclick=play;play();
+</script></html>

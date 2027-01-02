@@ -9,6 +9,7 @@ mod domain;
 mod links;
 mod mail_links;
 mod markup;
+mod report;
 mod contract;
 mod session;
 mod theme;
@@ -146,6 +147,7 @@ pub enum Message {
     ReloadInvitation,
     Waiting(String, Result<Vec<String>, String>),
     Join,
+    Report(report::Msg),
     Invited(String, Result<Vec<api::Opened>, String>),
     JoinStep(u8),
     Agree(bool),
@@ -208,6 +210,7 @@ pub struct App {
     pub company_name: String,
     pub contract: contract::Draft,
     pub agreements: agreements::State,
+    pub report: report::State,
     /// Where the last download went, or why it failed.
     pub saved_note: String,
     /// When the account menu opened, and how far the address has scrolled since.
@@ -303,6 +306,7 @@ impl App {
             company_name: String::new(),
             contract: Default::default(),
             agreements: Default::default(),
+            report: Default::default(),
             saved_note: String::new(),
             menu_since: None,
             scroll: 0,
@@ -558,6 +562,7 @@ impl App {
             },
             Message::Waiting(..) => {}
             Message::Join => return self.join_invitation(),
+            Message::Report(m) => return report::update(self, m),
             Message::Invited(key, Ok(list)) => {
                 self.add_companies(&key, list);
                 self.invited = None;
@@ -642,12 +647,16 @@ impl App {
                 self.screen = Screen::Support;
                 self.chat = Default::default();
                 self.agreements = Default::default();
+                self.report = Default::default();
                 self.joining = me.pending.then(Default::default);
                 let mut first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
                 if me.personal {
                     let key = token.clone();
                     let companies = Task::perform(api::workspaces(self.server.clone(), token.clone()), move |r| Message::Workspaces(key.clone(), r));
                     first = Task::batch([first, companies]);
+                }
+                if !me.personal && !me.pending && self.my_role == "Owner" {
+                    first = Task::batch([first, report::load(self.server.clone(), token.clone())]);
                 }
                 // One timer serves every account.
                 if !std::mem::replace(&mut self.polling, true) {
@@ -921,6 +930,7 @@ impl App {
             | Message::Switch(_)
             | Message::Waiting(..)
             | Message::Join
+            | Message::Report(_)
             | Message::Invited(..)
             | Message::Workspaces(..)
             | Message::Download(..)
@@ -1049,6 +1059,8 @@ impl App {
         let modal = if self.screen == Screen::Contracts { contracts::modal(self) } else { None };
         if let Some(modal) = modal {
             iced::widget::stack![layout, modal].into()
+        } else if self.report.open {
+            iced::widget::stack![layout, report::modal(self)].into()
         } else if self.menu {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {

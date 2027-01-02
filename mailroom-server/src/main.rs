@@ -563,6 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = open(&url)?;
     onboarding::setup(&db, &config)?;
     let db = Mutex::new(db);
+    let state = Arc::new(App { config, db, mailer, personal_mailer, google, inbound, resend, paystack });
     let app = Router::new()
         .route("/health", get(health))
         .route("/", get(landing))
@@ -605,11 +606,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/logout", post(logout))
         .route("/billing", get(billing::get_status))
         .route("/billing/checkout", post(billing::post_checkout))
+        .route("/r/:token", get(reports::view))
         .route("/reports/quarter", get(reports::get_current).put(reports::put_current))
         .route("/webhooks/paystack", post(billing::webhook))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound, resend, paystack }));
+        .with_state(state.clone());
+    // Checked at start and hourly, so a server that slept catches up.
+    std::thread::spawn(move || loop {
+        reports::run(&state);
+        std::thread::sleep(std::time::Duration::from_secs(3600));
+    });
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     let app = Router::new().fallback_service(app).layer(axum::middleware::map_request(route_company));

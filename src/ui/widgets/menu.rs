@@ -74,6 +74,10 @@ pub fn menu(app: &App) -> Element<'_, Message> {
     }
     list = list.push(entry(icon(USER, muted()), "Add another account", ink(), false, Message::AddAccount));
     let theme = if colors::dark() { "Light theme" } else { "Dark theme" };
+    // Only company owners have a report to set up.
+    if !app.report.period.is_empty() {
+        list = list.push(entry(icon(SORT, muted()), "Quarterly report", ink(), false, Message::Report(crate::report::Msg::Open)));
+    }
     let list = list
         .push(divider())
         .push(entry(icon(SORT, muted()), "Settings", ink(), false, Message::Go(Screen::Settings)))

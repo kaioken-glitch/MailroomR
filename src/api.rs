@@ -573,3 +573,18 @@ mod tests {
         }
     }
 }
+#[derive(Debug, Clone, Default)]
+pub struct Report { pub period: String, pub template: String, pub metrics: Vec<String>, pub recipient: String }
+
+pub async fn report(server: String, token: String) -> Result<Report, String> {
+    let v = json(read(request("GET", &server, "/reports/quarter", Some(&token)).call())?)?;
+    let text = |x: &Value| x.as_str().unwrap_or_default().to_string();
+    let c = &v["choice"];
+    Ok(Report { period: text(&v["period"]), template: text(&c["template"]), recipient: text(&c["recipient"]),
+        metrics: c["metrics"].as_array().map(|a| a.iter().map(text).collect()).unwrap_or_default() })
+}
+
+pub async fn save_report(server: String, token: String, template: String, metrics: Vec<String>, recipient: String) -> Result<(), String> {
+    let body = ureq::json!({ "template": template, "metrics": metrics, "recipient": recipient });
+    read(request("PUT", &server, "/reports/quarter", Some(&token)).send_json(body)).map(|_| ())
+}

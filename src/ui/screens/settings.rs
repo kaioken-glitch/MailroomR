@@ -59,7 +59,7 @@ fn items(app: &App) -> Vec<Item<'_>> {
         (3, ALERT, "Encryption", "Not built yet. Use made-up data only.", text("Off").size(13).color(amber()).into()),
         (3, KEY, "Server", "Sign out to change it.", text(&app.server).size(13).color(muted()).into()),
         (4, USER, "Team members", "Invite people and set roles.", act("Open members", Message::Go(Screen::Members))),
-        (5, CARD, "Plan", "Demo workspace. Billing is not set up.", text("Demo").size(13).color(muted()).into()),
+        (5, CARD, "Plan", "Prepaid per member, by Paystack.", crate::billing::view(app)),
     ]);
     all
 }

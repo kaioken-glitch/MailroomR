@@ -34,7 +34,7 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     match msg {
         // A reply for an account that is no longer on screen is dropped.
         Msg::Loaded(key, prompt, Ok(r)) if app.token.as_ref() == Some(&key) => {
-            app.switching = false;
+            app.switching = None;
             s.open |= prompt && r.template.is_empty();
             s.period = r.period;
             s.template = if r.template.is_empty() { TEMPLATES[0].0.into() } else { r.template };
@@ -42,7 +42,9 @@ pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
             s.recipient = r.recipient;
         }
         Msg::Loaded(key, _, Err(e)) => {
-            app.switching &= app.token.as_ref() != Some(&key);
+            if app.token.as_ref() == Some(&key) {
+                app.switching = None;
+            }
             eprintln!("quarterly report: {e}");
         }
         Msg::Loaded(..) => {}

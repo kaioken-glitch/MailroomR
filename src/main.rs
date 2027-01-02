@@ -10,6 +10,7 @@ mod links;
 mod mail_links;
 mod markup;
 mod report;
+mod billing;
 mod contract;
 mod session;
 mod theme;
@@ -148,6 +149,8 @@ pub enum Message {
     Waiting(String, Result<Vec<String>, String>),
     Join,
     Report(report::Msg),
+    HideSwitching,
+    Billing(billing::Msg),
     Invited(String, Result<Vec<api::Opened>, String>),
     JoinStep(u8),
     Agree(bool),
@@ -211,8 +214,9 @@ pub struct App {
     pub contract: contract::Draft,
     pub agreements: agreements::State,
     pub report: report::State,
+    pub billing: billing::State,
     /// A workspace switch is still loading.
-    pub switching: bool,
+    pub switching: Option<std::time::Instant>,
     /// Where the last download went, or why it failed.
     pub saved_note: String,
     /// When the account menu opened, and how far the address has scrolled since.
@@ -309,7 +313,8 @@ impl App {
             contract: Default::default(),
             agreements: Default::default(),
             report: Default::default(),
-            switching: false,
+            billing: Default::default(),
+            switching: None,
             saved_note: String::new(),
             menu_since: None,
             scroll: 0,
@@ -566,6 +571,12 @@ impl App {
             Message::Waiting(..) => {}
             Message::Join => return self.join_invitation(),
             Message::Report(m) => return report::update(self, m),
+            Message::HideSwitching => self.switching = None,
+            Message::Billing(m) => return billing::update(self, m),
+            Message::Go(Screen::Settings) => {
+                self.update(Message::Go(Screen::Settings));
+                return billing::load(self);
+            }
             Message::Invited(key, Ok(list)) => {
                 self.add_companies(&key, list);
                 self.invited = None;
@@ -651,6 +662,7 @@ impl App {
                 self.chat = Default::default();
                 self.agreements = Default::default();
                 self.report = Default::default();
+                self.billing = Default::default();
                 self.joining = me.pending.then(Default::default);
                 let mut first = if me.pending { self.load_invitation() } else { accounts::both(&self.server, &token) };
                 if me.personal {
@@ -721,7 +733,10 @@ impl App {
                 }
             }
             Message::Threads(key, result) if self.token.as_ref() == Some(&key) => match {
-                self.switching &= !self.personal && self.my_role == "Owner";
+                // An owner's workspace also waits for its report, unless the mail failed.
+                if result.is_err() || self.personal || self.my_role != "Owner" {
+                    self.switching = None;
+                }
                 result
             } {
                 Ok(list) => {
@@ -759,6 +774,7 @@ impl App {
             }
             Message::CodeSent(Err(e)) | Message::Verified(Err(e)) => self.note_auth = e,
             Message::SignOut => {
+                self.switching = None;
                 if let Some(t) = self.token.take() {
                     self.screen = Screen::MagicLink;
                     self.code.clear();
@@ -937,6 +953,8 @@ impl App {
             | Message::Waiting(..)
             | Message::Join
             | Message::Report(_)
+            | Message::HideSwitching
+            | Message::Billing(_)
             | Message::Invited(..)
             | Message::Workspaces(..)
             | Message::Download(..)
@@ -1072,12 +1090,10 @@ impl App {
         } else {
             layout
         };
-        if !self.switching {
-            return screen;
+        match self.switching {
+            Some(since) => iced::widget::stack![screen, splash::switching(self, since)].into(),
+            None => screen,
         }
-        let label = iced::widget::text(format!("Opening {}...", self.workspace)).size(13);
-        let pill = iced::widget::container(label).padding([8, 16]).style(iced::widget::container::rounded_box);
-        iced::widget::stack![screen, iced::widget::container(pill).center_x(iced::Fill).padding(16)].into()
     }
 
     /// Redraws only while an address that needs scrolling is on screen.
@@ -1091,7 +1107,7 @@ impl App {
             iced::Subscription::none()
         };
         let splash = self.lock.starting && !self.lock.locked;
-        let marquee = if splash || (self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH) {
+        let marquee = if splash || self.switching.is_some() || (self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH) {
             iced::window::frames().map(Message::Tick)
         } else {
             iced::Subscription::none()

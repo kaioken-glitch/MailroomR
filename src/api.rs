@@ -588,3 +588,17 @@ pub async fn save_report(server: String, token: String, template: String, metric
     let body = ureq::json!({ "template": template, "metrics": metrics, "recipient": recipient });
     read(request("PUT", &server, "/reports/quarter", Some(&token)).send_json(body)).map(|_| ())
 }
+
+#[derive(Debug, Clone)]
+pub struct Plan { pub price_kes: i64, pub members: i64, pub paid_until: i64 }
+
+pub async fn plan(server: String, token: String) -> Result<Plan, String> {
+    let v = json(read(request("GET", &server, "/billing", Some(&token)).call())?)?;
+    let number = |name: &str| v[name].as_i64().ok_or_else(|| "Unexpected reply from the server".to_string());
+    Ok(Plan { price_kes: number("price_kes")?, members: number("members")?, paid_until: number("paid_until")? })
+}
+
+pub async fn checkout(server: String, token: String, months: i64) -> Result<String, String> {
+    let url = read(request("POST", &server, "/billing/checkout", Some(&token)).send_json(ureq::json!({ "months": months })))?;
+    Ok(url.trim().to_string())
+}

@@ -742,3 +742,25 @@ fn paystack_pays_once_and_only_the_exact_amount() {
     assert!(crate::billing::apply(&db, &event("r2", 600000), 2_000).unwrap());
     assert_eq!(db.one("SELECT paid_until FROM billing WHERE company='acme'", params![]).unwrap(), 1_000 + 2_592_000 + 31_536_000);
 }
+
+#[test]
+fn report_choices_are_allowlisted_and_kept_per_quarter() {
+    use crate::reports::{check, load, save, Choice};
+    let pick = |template: &str, metric: &str, to: &str| Choice { template: template.into(), metrics: vec![metric.into()], recipient: to.into() };
+    assert!(check(&pick("video", "messages_sent", "a@b.co")).is_err());
+    assert!(check(&pick("bar_race", "sessions", "a@b.co")).is_err());
+    assert!(check(&pick("bar_race", "messages_sent", "a@b.co,c@d.co")).is_err());
+    let good = check(&pick("bar_race", "messages_sent", " Boss@Acme.co.ke ")).ok().unwrap();
+    assert_eq!(good.recipient, "boss@acme.co.ke");
+    let db = test_db();
+    // 31 March 2027 23:59:59 in Nairobi, then one second later.
+    let last = 1_806_526_799;
+    save(&db, "acme", "amina@acme.co.ke", &good, last).unwrap();
+    let q1 = load(&db, "acme", last).unwrap();
+    assert_eq!((q1.period.as_str(), q1.closes_at), ("2027-Q1", last + 1));
+    assert!(q1.choice.is_some());
+    let q2 = load(&db, "acme", last + 1).unwrap();
+    assert_eq!(q2.period, "2027-Q2");
+    assert!(q2.choice.is_none());
+    assert!(load(&db, "beta", last).unwrap().choice.is_none());
+}

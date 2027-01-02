@@ -2,6 +2,7 @@
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod agreements;
 mod billing;
+mod reports;
 mod chat;
 mod config;
 mod contracts;
@@ -604,6 +605,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/auth/logout", post(logout))
         .route("/billing", get(billing::get_status))
         .route("/billing/checkout", post(billing::post_checkout))
+        .route("/reports/quarter", get(reports::get_current).put(reports::put_current))
         .route("/webhooks/paystack", post(billing::webhook))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))

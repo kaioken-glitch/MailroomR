@@ -35,7 +35,7 @@ fn members(db: &Connection, company: &str) -> Reply<i64> {
     db.one("SELECT COUNT(*) FROM memberships WHERE company=$1 AND status='active'", params![company]).map_err(broken)
 }
 
-fn owner(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<String> {
+pub(crate) fn owner(db: &Connection, w: &Workspace, h: &HeaderMap) -> Reply<String> {
     let me = session(db, w, h)?;
     if me.role != "Owner" || onboarding::company(db, w)?.is_none() {
         return Err((StatusCode::FORBIDDEN, "Only a company owner manages billing"));

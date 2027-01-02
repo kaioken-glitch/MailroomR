@@ -144,3 +144,9 @@ CREATE TABLE IF NOT EXISTS payments(reference text PRIMARY KEY, company text NOT
 CREATE TABLE IF NOT EXISTS billing(company text PRIMARY KEY, paid_until bigint NOT NULL);
 ALTER TABLE mailroom.payments ENABLE ROW LEVEL SECURITY;
 ALTER TABLE mailroom.billing ENABLE ROW LEVEL SECURITY;
+
+-- Quarterly reports: one choice per company per quarter.
+CREATE TABLE IF NOT EXISTS report_schedules(company text NOT NULL, period text NOT NULL, closes_at bigint NOT NULL,
+  template text NOT NULL, metrics text NOT NULL, recipient text NOT NULL, updated_by text NOT NULL, updated bigint NOT NULL,
+  PRIMARY KEY(company,period));
+ALTER TABLE mailroom.report_schedules ENABLE ROW LEVEL SECURITY;

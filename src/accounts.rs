@@ -39,6 +39,7 @@ pub struct Account {
     company_name: String,
     contract: crate::contract::Draft,
     agreements: crate::agreements::State,
+    report: crate::report::State,
     pending: Vec<api::Invite>,
     joining: Option<crate::ui::screens::onboarding::Join>,
 }
@@ -144,6 +145,7 @@ impl App {
         swap(&mut self.company_name, &mut a.company_name);
         swap(&mut self.contract, &mut a.contract);
         swap(&mut self.agreements, &mut a.agreements);
+        swap(&mut self.report, &mut a.report);
         swap(&mut self.pending, &mut a.pending);
         swap(&mut self.chat, &mut a.chat);
         swap(&mut self.joining, &mut a.joining);
@@ -179,7 +181,12 @@ impl App {
             join.busy = false;
             return self.load_invitation();
         }
+        // Cleared when the reply for this workspace arrives.
+        self.switching = self.token.is_some();
         match &self.token {
+            Some(t) if !self.personal && self.my_role == "Owner" => {
+                iced::Task::batch([both(&self.server, t), crate::report::load(self.server.clone(), t.clone(), false)])
+            }
             Some(t) => both(&self.server, t),
             None => iced::Task::none(),
         }

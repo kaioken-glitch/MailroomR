@@ -8,7 +8,8 @@ pub struct State { pub open: bool, pub period: String, template: String, metrics
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    Loaded(String, Result<api::Report, String>),
+    /// The key, whether to ask for a missing choice, and the reply.
+    Loaded(String, bool, Result<api::Report, String>),
     Open,
     Close,
     Template(&'static str),
@@ -22,21 +23,27 @@ const TEMPLATES: [(&str, &str); 3] = [("kpi_counter", "KPI counter"), ("bar_race
 const METRICS: [(&str, &str); 4] = [("messages_sent", "Messages sent"), ("agreements_started", "Agreements started"),
     ("agreements_completed", "Agreements completed"), ("members_joined", "Members joined")];
 
-pub fn load(server: String, token: String) -> Task<Message> {
+/// `prompt` opens the setup when this quarter has no choice yet.
+pub fn load(server: String, token: String, prompt: bool) -> Task<Message> {
     let key = token.clone();
-    Task::perform(api::report(server, token), move |r| Message::Report(Msg::Loaded(key.clone(), r)))
+    Task::perform(api::report(server, token), move |r| Message::Report(Msg::Loaded(key.clone(), prompt, r)))
 }
 
 pub fn update(app: &mut App, msg: Msg) -> Task<Message> {
     let s = &mut app.report;
     match msg {
         // A reply for an account that is no longer on screen is dropped.
-        Msg::Loaded(key, Ok(r)) if app.token.as_ref() == Some(&key) => {
-            s.open |= r.template.is_empty();
+        Msg::Loaded(key, prompt, Ok(r)) if app.token.as_ref() == Some(&key) => {
+            app.switching = false;
+            s.open |= prompt && r.template.is_empty();
             s.period = r.period;
             s.template = if r.template.is_empty() { TEMPLATES[0].0.into() } else { r.template };
             s.metrics = r.metrics;
             s.recipient = r.recipient;
+        }
+        Msg::Loaded(key, _, Err(e)) => {
+            app.switching &= app.token.as_ref() != Some(&key);
+            eprintln!("quarterly report: {e}");
         }
         Msg::Loaded(..) => {}
         Msg::Open => {

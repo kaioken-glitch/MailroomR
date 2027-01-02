@@ -211,6 +211,8 @@ pub struct App {
     pub contract: contract::Draft,
     pub agreements: agreements::State,
     pub report: report::State,
+    /// A workspace switch is still loading.
+    pub switching: bool,
     /// Where the last download went, or why it failed.
     pub saved_note: String,
     /// When the account menu opened, and how far the address has scrolled since.
@@ -307,6 +309,7 @@ impl App {
             contract: Default::default(),
             agreements: Default::default(),
             report: Default::default(),
+            switching: false,
             saved_note: String::new(),
             menu_since: None,
             scroll: 0,
@@ -656,7 +659,7 @@ impl App {
                     first = Task::batch([first, companies]);
                 }
                 if !me.personal && !me.pending && self.my_role == "Owner" {
-                    first = Task::batch([first, report::load(self.server.clone(), token.clone())]);
+                    first = Task::batch([first, report::load(self.server.clone(), token.clone(), true)]);
                 }
                 // One timer serves every account.
                 if !std::mem::replace(&mut self.polling, true) {
@@ -717,7 +720,10 @@ impl App {
                     return accounts::both(&self.server, &t);
                 }
             }
-            Message::Threads(key, result) if self.token.as_ref() == Some(&key) => match result {
+            Message::Threads(key, result) if self.token.as_ref() == Some(&key) => match {
+                self.switching &= !self.personal && self.my_role == "Owner";
+                result
+            } {
                 Ok(list) => {
                     self.load_error.clear();
                     let open = self.current();
@@ -1057,7 +1063,7 @@ impl App {
             None => layout,
         };
         let modal = if self.screen == Screen::Contracts { contracts::modal(self) } else { None };
-        if let Some(modal) = modal {
+        let screen: Element<'_, Message> = if let Some(modal) = modal {
             iced::widget::stack![layout, modal].into()
         } else if self.report.open {
             iced::widget::stack![layout, report::modal(self)].into()
@@ -1065,7 +1071,13 @@ impl App {
             iced::widget::stack![layout, ui::widgets::menu::menu(self)].into()
         } else {
             layout
+        };
+        if !self.switching {
+            return screen;
         }
+        let label = iced::widget::text(format!("Opening {}...", self.workspace)).size(13);
+        let pill = iced::widget::container(label).padding([8, 16]).style(iced::widget::container::rounded_box);
+        iced::widget::stack![screen, iced::widget::container(pill).center_x(iced::Fill).padding(16)].into()
     }
 
     /// Redraws only while an address that needs scrolling is on screen.

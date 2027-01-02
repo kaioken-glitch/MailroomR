@@ -11,6 +11,7 @@ mod mail;
 mod onboarding;
 mod resend;
 mod personal;
+mod subscribe;
 mod team;
 #[cfg(test)]
 mod tests;
@@ -553,6 +554,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/health", get(health))
         .route("/", get(landing))
         .route("/download", get(landing))
+        .route("/subscribe", post(subscribe::post).layer(axum::extract::DefaultBodyLimit::max(1_000)))
         .route("/threads", get(threads))
         .route("/send", post(personal::send))
         .route("/sent", get(personal::sent))

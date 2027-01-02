@@ -133,3 +133,7 @@ CREATE TABLE IF NOT EXISTS signing_links(token_hash text PRIMARY KEY, workspace 
   UNIQUE(workspace, agreement_id), FOREIGN KEY(workspace, agreement_id) REFERENCES agreements(workspace, id));
 ALTER TABLE mailroom.signing_links ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agreements ADD COLUMN IF NOT EXISTS c_method text NOT NULL DEFAULT 'google';
+
+-- Release-news signups from the download page.
+CREATE TABLE IF NOT EXISTS subscribers(email text PRIMARY KEY, at bigint NOT NULL);
+ALTER TABLE mailroom.subscribers ENABLE ROW LEVEL SECURITY;

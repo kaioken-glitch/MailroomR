@@ -712,3 +712,16 @@ fn two_party_contracts_are_signed_declined_sealed_and_checked() {
     db.execute("INSERT INTO memberships(company,email,role,status) VALUES ('biz','client@gmail.com','member','active')", params![]).unwrap();
     assert!(agreements::member_may_sign(&db, w, &person("client@gmail.com"), &mail.id).is_err());
 }
+
+#[test]
+fn release_news_signups() {
+    let db = test_db();
+    subscribe::add(&db, "Jane@Example.com").unwrap();
+    subscribe::add(&db, "jane@example.com").unwrap();
+    assert!(subscribe::add(&db, "nonsense").is_err());
+    assert_eq!(db.one("SELECT COUNT(*) FROM subscribers", params![]).unwrap(), 1);
+    for i in 1..subscribe::PER_DAY {
+        subscribe::add(&db, &format!("p{i}@example.com")).unwrap();
+    }
+    assert!(subscribe::add(&db, "late@example.com").is_err());
+}

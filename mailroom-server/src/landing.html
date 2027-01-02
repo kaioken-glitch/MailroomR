@@ -199,7 +199,7 @@ html{scroll-behavior:auto}
 <p>Two members of a workspace can sign a PDF. Each confirms with Google, and Mailroom produces a Certificate of Completion. <b>Verify Signed PDF</b> checks a file against what was sealed.</p>
 <p >The certificate records what happened in Mailroom. It is not a legal certification or a licensed advanced electronic signature under Kenyan law.</p>
 <h3 id="privacy">Your privacy</h3>
-<p>The server stores your sign-in address, messages, chats, documents and signing records, and whoever runs it can read them. Render (hosting), Supabase (database), Postmark or Resend (email) and Google (sign-in) handle data to run the service, possibly outside Kenya.</p>
+<p>The server stores your sign-in address, messages, chats, documents and signing records, and whoever runs it can read them. If you sign up for release news, your email address is stored too; to have it removed, email limbocyranus@mailroom.com.de. Render (hosting), Supabase (database), Postmark or Resend (email) and Google (sign-in) handle data to run the service, possibly outside Kenya.</p>
 </div></div></section>
 <section class="pad" id="help"><div class="two"><h2>Questions</h2><div>
 <details><summary>Why is the first sign-in slow?</summary><p>The server sleeps when idle and can take about a minute to wake. Wait, then try again.</p></details>
@@ -248,7 +248,7 @@ b.onpointermove=e=>{const r=b.getBoundingClientRect();b.style.setProperty("--mx"
 b.onpointerleave=()=>{b.style.setProperty("--mx","0px");b.style.setProperty("--my","0px")}})}
 
 // Set to an endpoint that accepts {email} as JSON
-const SUBSCRIBE_URL="";
+const SUBSCRIBE_URL="/subscribe";
 $("#news").hidden=!SUBSCRIBE_URL;
 // Footer mark rises once as it comes into view
 const mark=$(".mark");if(!still){mark.classList.add("wait");new IntersectionObserver(([e],o)=>{if(e.isIntersecting){mark.classList.remove("wait");o.disconnect()}}).observe(mark)}

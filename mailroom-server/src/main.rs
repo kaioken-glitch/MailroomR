@@ -1,6 +1,7 @@
 //! Sign-in server. Speaks plain HTTP and is meant to sit on loopback behind a TLS proxy.
 //! Sign-in codes are emailed through Postmark or Resend. MAIL_DRY_RUN=true prints them here instead.
 mod agreements;
+mod billing;
 mod chat;
 mod config;
 mod contracts;
@@ -40,6 +41,7 @@ struct App {
     /// "user:password" the mail webhook must present.
     inbound: Option<String>,
     resend: Option<resend::Resend>,
+    paystack: Option<billing::Paystack>,
 }
 type Shared = State<Arc<App>>;
 type Fail = (StatusCode, &'static str);
@@ -288,13 +290,17 @@ fn session_until(db: &Connection, w: &Workspace, email: &str, expires: i64) -> R
     if w.personal {
         personal::mailbox(db, w, email)?;
     }
-    let token: String = OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect();
+    let token = random_token();
     db.execute(
         "INSERT INTO sessions VALUES ($1,$2,$3,$4)",
         params![hash(&token), w.slug, email, expires],
     )
     .map_err(broken)?;
     Ok(token)
+}
+
+fn random_token() -> String {
+    OsRng.sample_iter(&Alphanumeric).take(43).map(char::from).collect()
 }
 
 const NO_GOOGLE: Fail = (StatusCode::SERVICE_UNAVAILABLE, "Google sign-in is not set up on this server");
@@ -550,6 +556,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resend = resend::Resend::from_env()?;
     println!("Inbound mail (Postmark): {}", if inbound.is_some() { "on" } else { "off" });
     println!("Inbound mail (Resend): {}", if resend.is_some() { "on" } else { "off" });
+    let paystack = billing::Paystack::from_env()?;
+    println!("Billing (Paystack): {}", if paystack.is_some() { "on" } else { "off" });
     let url = std::env::var("DATABASE_URL").map_err(|_| "set DATABASE_URL to the Postgres connection string")?;
     let db = open(&url)?;
     onboarding::setup(&db, &config)?;
@@ -594,9 +602,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/invitation", get(onboarding::get_invitation))
         .route("/invitation/accept", post(onboarding::post_accept))
         .route("/auth/logout", post(logout))
+        .route("/billing", get(billing::get_status))
+        .route("/billing/checkout", post(billing::post_checkout))
+        .route("/webhooks/paystack", post(billing::webhook))
         .route("/invites", get(invites).post(invite))
         .route("/invites/revoke", post(revoke))
-        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound, resend }));
+        .with_state(Arc::new(App { config, db, mailer, personal_mailer, google, inbound, resend, paystack }));
     let listener = tokio::net::TcpListener::bind(addr).await?;
     println!("Listening on http://{addr}");
     let app = Router::new().fallback_service(app).layer(axum::middleware::map_request(route_company));

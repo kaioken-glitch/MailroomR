@@ -725,3 +725,20 @@ fn release_news_signups() {
     }
     assert!(subscribe::add(&db, "late@example.com").is_err());
 }
+
+#[test]
+fn paystack_pays_once_and_only_the_exact_amount() {
+    let body = br#"{"event":"charge.success"}"#;
+    assert!(crate::billing::signed("sk_test_x", body, "0c7751ea46d74ce3674daa4790ccf515295591b686c5fee1173520ccd76141003efd5071190fc7c1a1736cebae4220285bff18629d768fbe72775070eb2778a8"));
+    assert!(!crate::billing::signed("sk_test_y", body, "0c7751ea46d74ce3674daa4790ccf515295591b686c5fee1173520ccd76141003efd5071190fc7c1a1736cebae4220285bff18629d768fbe72775070eb2778a8"));
+    let db = test_db();
+    db.execute("INSERT INTO payments(reference, company, months, amount, created) VALUES ('r1','acme',1,50000,0), ('r2','acme',12,600000,0)", params![]).unwrap();
+    let event = |reference: &str, amount: i64| serde_json::json!({ "event": "charge.success", "data": { "status": "success", "currency": "KES", "reference": reference, "amount": amount } });
+    assert!(!crate::billing::apply(&db, &event("r1", 100), 1_000).unwrap());
+    assert!(!crate::billing::apply(&db, &event("unknown", 50000), 1_000).unwrap());
+    assert!(crate::billing::apply(&db, &event("r1", 50000), 1_000).unwrap());
+    assert!(!crate::billing::apply(&db, &event("r1", 50000), 2_000).unwrap());
+    // A second purchase adds to the time already paid.
+    assert!(crate::billing::apply(&db, &event("r2", 600000), 2_000).unwrap());
+    assert_eq!(db.one("SELECT paid_until FROM billing WHERE company='acme'", params![]).unwrap(), 1_000 + 2_592_000 + 31_536_000);
+}

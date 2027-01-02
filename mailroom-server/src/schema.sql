@@ -137,3 +137,10 @@ ALTER TABLE agreements ADD COLUMN IF NOT EXISTS c_method text NOT NULL DEFAULT '
 -- Release-news signups from the download page.
 CREATE TABLE IF NOT EXISTS subscribers(email text PRIMARY KEY, at bigint NOT NULL);
 ALTER TABLE mailroom.subscribers ENABLE ROW LEVEL SECURITY;
+
+-- Prepaid billing. A payment is pending until Paystack's signed webhook confirms the exact amount.
+CREATE TABLE IF NOT EXISTS payments(reference text PRIMARY KEY, company text NOT NULL, months bigint NOT NULL, amount bigint NOT NULL,
+  status text NOT NULL DEFAULT 'pending', created bigint NOT NULL, paid_at bigint NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS billing(company text PRIMARY KEY, paid_until bigint NOT NULL);
+ALTER TABLE mailroom.payments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE mailroom.billing ENABLE ROW LEVEL SECURITY;

@@ -17,7 +17,7 @@ mod ui;
 use iced::widget::{row, text_editor};
 use iced::Element;
 use theme::spacing::Spacing;
-use ui::screens::{compose, contracts, inbox, lock, members, onboarding, sent, settings, signin, support};
+use ui::screens::{compose, contracts, inbox, lock, members, onboarding, sent, settings, signin, splash, support};
 
 fn main() -> iced::Result {
     iced::application(App::boot, App::handle, App::view)
@@ -172,6 +172,7 @@ pub enum Message {
     RemovePin,
     Unlock,
     ForgotPin,
+    SkipStart,
     More,
     Team,
 }
@@ -476,7 +477,7 @@ impl App {
             self.menu = false;
         }
         match message {
-            message @ (Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin) => return self.lock_update(message),
+            message @ (Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin | Message::SkipStart) => return self.lock_update(message),
             Message::Download(id) => {
                 if let Some(token) = self.token.clone() {
                     self.saved_note = "Downloading...".into();
@@ -805,7 +806,7 @@ impl App {
     fn update(&mut self, message: Message) {
         match message {
             // Handled by `session`.
-            Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin => {}
+            Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin | Message::SkipStart => {}
             Message::ReplyText(v) => self.reply = v,
             Message::NoteMode(v) => self.note = v,
             Message::Send => {
@@ -846,11 +847,13 @@ impl App {
                 self.scroll = 0;
                 self.copied = false;
             }
-            Message::Tick(now) => {
+            Message::Tick(now) if self.menu => {
                 let open = now.duration_since(*self.menu_since.get_or_insert(now)).as_millis();
                 // Hold the start of the address for a moment, then move one letter at a time.
                 self.scroll = (open.saturating_sub(1500) / 220) as usize;
             }
+            // Only redraws the startup screen.
+            Message::Tick(_) => {}
             Message::Password(v) => self.password = v,
             Message::Reveal => self.reveal = !self.reveal,
             Message::InviteRole(r) => self.invite_role = r,
@@ -1000,6 +1003,9 @@ impl App {
         if self.lock.locked {
             return lock::view(self);
         }
+        if self.lock.starting && self.token.is_none() {
+            return splash::view(self);
+        }
         // Signed out: only the login screens can be shown, whatever `screen` says.
         if self.token.is_none() {
             if self.accounts.is_empty() {
@@ -1060,7 +1066,8 @@ impl App {
         } else {
             iced::Subscription::none()
         };
-        let marquee = if self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH {
+        let splash = self.lock.starting && !self.lock.locked;
+        let marquee = if splash || (self.menu && self.mailbox.chars().count() > ui::widgets::menu::ADDRESS_WIDTH) {
             iced::window::frames().map(Message::Tick)
         } else {
             iced::Subscription::none()

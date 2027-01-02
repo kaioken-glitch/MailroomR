@@ -318,10 +318,19 @@ pub async fn accept(server: String, token: String, version: i64) -> Result<(), S
 
 /// Asks who each saved session belongs to.
 pub async fn restore(saved: crate::session::Saved) -> crate::session::Reply {
-    saved.into_iter().map(|(server, token)| {
-        let result = signed_in(&server, token.clone()).map(|(_, me)| me);
-        (server, token, result)
-    }).collect()
+    // All at once, off the UI threads, so the wait is one request long and the startup screen keeps moving.
+    let (done, wait) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let replies = std::thread::scope(|scope| {
+            let asks: Vec<_> = saved.into_iter().map(|(server, token)| scope.spawn(move || {
+                let result = signed_in(&server, token.clone()).map(|(_, me)| me);
+                (server, token, result)
+            })).collect();
+            asks.into_iter().filter_map(|a| a.join().ok()).collect()
+        });
+        let _ = done.send(replies);
+    });
+    wait.await.unwrap_or_default()
 }
 
 pub async fn logout(server: String, token: String) {

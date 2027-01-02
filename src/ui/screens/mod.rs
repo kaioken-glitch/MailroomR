@@ -1,4 +1,5 @@
 pub mod lock;
+pub mod splash;
 pub mod compose;
 pub mod contracts;
 pub mod inbox;

@@ -8,6 +8,17 @@ use std::time::{Duration, SystemTime};
 
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const TRIES: u32 = 5;
+/// Long enough for a sleeping free server to wake.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+fn retry_soon() -> Task<Message> {
+    let (done, wait) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(2));
+        let _ = done.send(());
+    });
+    Task::perform(wait, |_| Message::Retry)
+}
 
 #[cfg(not(test))]
 mod vault {
@@ -58,6 +69,9 @@ pub struct Lock {
     pub locked: bool,
     pub input: String,
     pub note: String,
+    /// True from launch until the server first answers about the saved sign-ins.
+    pub starting: bool,
+    pub since: std::time::Instant,
     active: SystemTime,
     /// Saved sessions the server has not answered for yet.
     unreached: Saved,
@@ -68,7 +82,7 @@ pub struct Lock {
 
 impl Default for Lock {
     fn default() -> Self {
-        Self { pin: String::new(), locked: false, input: String::new(), note: String::new(), active: SystemTime::now(), unreached: Vec::new(), restoring: false, stored: String::new() }
+        Self { pin: String::new(), locked: false, input: String::new(), note: String::new(), starting: false, since: std::time::Instant::now(), active: SystemTime::now(), unreached: Vec::new(), restoring: false, stored: String::new() }
     }
 }
 
@@ -113,6 +127,7 @@ impl App {
         self.lock.locked = self.lock.enabled();
         self.note_auth = "Signing you back in...".into();
         self.polling = true;
+        self.lock.starting = true;
         Task::batch([self.restore(), accounts::wait()])
     }
 
@@ -141,6 +156,11 @@ impl App {
                 Err(_) => failed = true,
             }
         }
+        // Stay on the startup screen while the server wakes up.
+        if failed && self.lock.starting && self.token.is_none() && self.accounts.is_empty() && self.lock.since.elapsed() < PATIENCE {
+            return retry_soon();
+        }
+        self.lock.starting = false;
         if self.token.is_some() {
             return Task::none();
         }
@@ -202,6 +222,7 @@ impl App {
             Message::Restored(reply) => return self.restored(reply),
             Message::Activity => self.lock.active = SystemTime::now(),
             Message::Retry => return self.restore(),
+            Message::SkipStart => self.lock.starting = false,
             Message::PinInput(v) => {
                 if v.len() <= 8 && v.bytes().all(|b| b.is_ascii_digit()) {
                     self.lock.input = v;
@@ -292,17 +313,31 @@ mod tests {
         vault::set("sessions", "https://x.de\ta\nhttps://x.de/w/co\tb\n");
         vault::set("pin", "");
         let (mut app, _) = App::boot();
+        assert!(app.lock.starting);
         let me = api::Me { email: "a@g.com".into(), mailbox: "a@g.com".into(), personal: true, name: String::new(), workspace: String::new(), role: "Member".into(), pending: false, mail: true };
         let _ = app.restored(vec![
             ("https://x.de".into(), "a".into(), Ok(me)),
             ("https://x.de/w/co".into(), "b".into(), Err("Can't reach the server: timeout".into())),
         ]);
+        assert!(!app.lock.starting);
         app.persist();
         assert_eq!(app.token.as_deref(), Some("a"));
         assert_eq!(parse(&vault::get("sessions").unwrap()).len(), 2);
         let _ = app.restored(vec![("https://x.de/w/co".into(), "b".into(), Err("Signed out".into()))]);
         app.persist();
         assert_eq!(parse(&vault::get("sessions").unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn startup_screen_waits_for_a_sleeping_server() {
+        vault::set("sessions", "https://x.de\ta\n");
+        let (mut app, _) = App::boot();
+        let down = || vec![("https://x.de".into(), "a".into(), Err("Can't reach the server: timeout".into()))];
+        let _ = app.restored(down());
+        assert!(app.lock.starting);
+        app.lock.since = std::time::Instant::now() - PATIENCE;
+        let _ = app.restored(down());
+        assert!(!app.lock.starting);
     }
 
     #[test]

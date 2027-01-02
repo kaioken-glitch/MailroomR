@@ -36,6 +36,7 @@ fn main() -> iced::Result {
         })
         .font(include_bytes!("../assets/Inter_400Regular.ttf").as_slice())
         .font(include_bytes!("../assets/Inter_600SemiBold.ttf").as_slice())
+        .font(include_bytes!("../assets/Inter_700Bold.otf").as_slice())
         .default_font(iced::Font::with_name("Inter"))
         .subscription(App::subscription)
         .window(iced::window::Settings {
@@ -1040,6 +1041,9 @@ impl App {
         if self.lock.starting && self.token.is_none() {
             return splash::view(self);
         }
+        if let Some(since) = self.switching {
+            return splash::switching(self, since);
+        }
         // Signed out: only the login screens can be shown, whatever `screen` says.
         if self.token.is_none() {
             if self.accounts.is_empty() {
@@ -1090,10 +1094,7 @@ impl App {
         } else {
             layout
         };
-        match self.switching {
-            Some(since) => iced::widget::stack![screen, splash::switching(self, since)].into(),
-            None => screen,
-        }
+        screen
     }
 
     /// Redraws only while an address that needs scrolling is on screen.

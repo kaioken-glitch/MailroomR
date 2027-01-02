@@ -316,6 +316,14 @@ pub async fn accept(server: String, token: String, version: i64) -> Result<(), S
     read(request("POST", &server, "/invitation/accept", Some(&token)).send_json(ureq::json!({ "version": version }))).map(|_| ())
 }
 
+/// Asks who each saved session belongs to.
+pub async fn restore(saved: crate::session::Saved) -> crate::session::Reply {
+    saved.into_iter().map(|(server, token)| {
+        let result = signed_in(&server, token.clone()).map(|(_, me)| me);
+        (server, token, result)
+    }).collect()
+}
+
 pub async fn logout(server: String, token: String) {
     let _ = request("POST", &server, "/auth/logout", Some(&token)).call();
 }

@@ -1,5 +1,5 @@
 //! Several signed-in accounts at once. The open one lives in `App`; the others are parked here.
-//! Sessions are kept in memory only, so closing the app signs every account out.
+//! `session` saves their sign-ins between launches.
 use crate::{api, domain, App, Message, Screen};
 use iced::widget::text_editor;
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ pub struct Account {
     email: String,
     workspace: String,
     my_role: String,
-    personal: bool,
+    pub personal: bool,
     folder: &'static str,
     selected: usize,
     mine: Vec<i64>,
@@ -201,21 +201,34 @@ impl App {
             {
                 continue;
             }
-            self.accounts.push(Account {
-                token: Some(company.token),
-                server,
-                mailbox: company.me.mailbox,
-                email: company.me.email,
-                workspace: company.name.clone(),
-                company_name: company.name,
-                my_role: company.me.role,
-                personal: false,
-                mail_on: company.me.mail,
-                joining: company.me.pending.then(Default::default),
-                folder: "Inbox",
-                ..Default::default()
-            });
+            self.push(server, company.token, company.me, company.name);
         }
+    }
+
+    /// Parks a restored sign-in, unless that account is already open.
+    pub fn park(&mut self, server: String, token: String, me: api::Me) {
+        if (self.token.is_some() && self.server == server && self.mailbox == me.mailbox) || self.accounts.iter().any(|a| a.server == server && a.mailbox == me.mailbox) {
+            return;
+        }
+        let name = if me.name.is_empty() { me.workspace.clone() } else { me.name.clone() };
+        self.push(server, token, me, name);
+    }
+
+    fn push(&mut self, server: String, token: String, me: api::Me, name: String) {
+        self.accounts.push(Account {
+            token: Some(token),
+            server,
+            mailbox: me.mailbox,
+            email: me.email,
+            workspace: if me.personal { me.workspace } else { name.clone() },
+            company_name: if me.personal { me.name } else { name },
+            my_role: me.role,
+            personal: me.personal,
+            mail_on: me.mail,
+            joining: me.pending.then(Default::default),
+            folder: "Inbox",
+            ..Default::default()
+        });
     }
 
     /// Asks every signed-in account whether a workspace is waiting for it.

@@ -10,16 +10,17 @@ mod links;
 mod mail_links;
 mod markup;
 mod contract;
+mod session;
 mod theme;
 mod ui;
 
 use iced::widget::{row, text_editor};
 use iced::Element;
 use theme::spacing::Spacing;
-use ui::screens::{compose, contracts, inbox, members, onboarding, sent, settings, signin, support};
+use ui::screens::{compose, contracts, inbox, lock, members, onboarding, sent, settings, signin, support};
 
 fn main() -> iced::Result {
-    iced::application(App::new, App::handle, App::view)
+    iced::application(App::boot, App::handle, App::view)
         .scale_factor(|app: &App| match app.size {
             "Small" => 0.9,
             "Large" => 1.15,
@@ -163,6 +164,14 @@ pub enum Message {
     Archive(Key),
     Trash(Key),
     Label(Key),
+    Restored(session::Reply),
+    Retry,
+    Activity,
+    PinInput(String),
+    SetPin,
+    RemovePin,
+    Unlock,
+    ForgotPin,
     More,
     Team,
 }
@@ -247,6 +256,7 @@ pub struct App {
     pub notify: [[bool; 4]; 5],
     /// Set while the open account still has to accept its invitation.
     pub joining: Option<onboarding::Join>,
+    pub lock: session::Lock,
 }
 
 impl App {
@@ -324,6 +334,7 @@ impl App {
             invite_note: String::new(),
             notify: [[true, true, false, true]; 5],
             joining: None,
+            lock: Default::default(),
         }
     }
 
@@ -453,11 +464,19 @@ impl App {
     }
 
     fn handle(&mut self, message: Message) -> iced::Task<Message> {
+        self.check_idle();
+        let task = self.route(message);
+        self.persist();
+        task
+    }
+
+    fn route(&mut self, message: Message) -> iced::Task<Message> {
         use iced::Task;
         if matches!(message, Message::Go(_) | Message::SignOut) {
             self.menu = false;
         }
         match message {
+            message @ (Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin) => return self.lock_update(message),
             Message::Download(id) => {
                 if let Some(token) = self.token.clone() {
                     self.saved_note = "Downloading...".into();
@@ -526,7 +545,7 @@ impl App {
                 let parked = self.accounts.iter().filter_map(|a| a.token.as_ref().map(|t| accounts::both(&a.server, t)));
                 let checks: Vec<_> = signed_in.chain(parked).collect();
                 let contracts = if self.screen == Screen::Contracts { self.load_contracts() } else { Task::none() };
-                return Task::batch(checks).chain(Task::batch([contracts, self.check_invitations(), accounts::wait()]));
+                return Task::batch(checks).chain(Task::batch([contracts, self.check_invitations(), self.lock_update(Message::Retry), accounts::wait()]));
             }
             Message::Waiting(key, Ok(names)) => match names.into_iter().next() {
                 Some(name) => self.invited = Some((key, name)),
@@ -785,6 +804,8 @@ impl App {
 
     fn update(&mut self, message: Message) {
         match message {
+            // Handled by `session`.
+            Message::Restored(_) | Message::Retry | Message::Activity | Message::PinInput(_) | Message::SetPin | Message::RemovePin | Message::Unlock | Message::ForgotPin => {}
             Message::ReplyText(v) => self.reply = v,
             Message::NoteMode(v) => self.note = v,
             Message::Send => {
@@ -976,6 +997,9 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
+        if self.lock.locked {
+            return lock::view(self);
+        }
         // Signed out: only the login screens can be shown, whatever `screen` says.
         if self.token.is_none() {
             if self.accounts.is_empty() {
@@ -1028,7 +1052,7 @@ impl App {
 
     /// Redraws only while an address that needs scrolling is on screen.
     fn subscription(&self) -> iced::Subscription<Message> {
-        let drops = if self.screen == Screen::Compose && self.company_workspace() {
+        let drops = if !self.lock.locked && self.screen == Screen::Compose && self.company_workspace() {
             iced::event::listen_with(|event, _, _| match event {
                 iced::Event::Window(iced::window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
                 _ => None,
@@ -1041,7 +1065,16 @@ impl App {
         } else {
             iced::Subscription::none()
         };
-        iced::Subscription::batch([drops, marquee])
+        // Input is only watched while there is a PIN to lock with.
+        let activity = if self.lock.enabled() && !self.lock.locked {
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(_) | iced::Event::Mouse(_) | iced::Event::Touch(_) => Some(Message::Activity),
+                _ => None,
+            })
+        } else {
+            iced::Subscription::none()
+        };
+        iced::Subscription::batch([drops, marquee, activity])
     }
 
     fn theme(&self) -> iced::Theme {

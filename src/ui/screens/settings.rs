@@ -26,6 +26,14 @@ fn act<'a>(label: &'static str, msg: Message) -> Element<'a, Message> {
     button(text(label).size(13)).padding([8, 16]).style(soft(false)).on_press(msg).into()
 }
 
+fn pin(app: &App) -> Element<'_, Message> {
+    let (label, msg) = if app.lock.enabled() { ("Remove PIN", Message::RemovePin) } else { ("Set PIN", Message::SetPin) };
+    let ready = app.token.is_some() && crate::session::valid(&app.lock.input);
+    let input = text_input("PIN", &app.lock.input).secure(true).on_input(Message::PinInput).size(13).padding([10, 12]).width(120).style(field);
+    let act = button(text(label).size(13)).padding([8, 16]).style(soft(false)).on_press_maybe(ready.then_some(msg));
+    column![row![input, act].spacing(8).align_y(Center), text(&app.lock.note).size(11).color(muted())].spacing(4).into()
+}
+
 fn items(app: &App) -> Vec<Item<'_>> {
     let dark = colors::dark();
     let signed = app.token.is_some();
@@ -46,7 +54,8 @@ fn items(app: &App) -> Vec<Item<'_>> {
     }
     all.extend([
         (2, CLOCK, "Quiet hours", "Pause alerts from 6 PM to 8 AM.", switch(app.quiet, Message::Quiet)),
-        (3, KEY, "Session", if signed { "Signed in with an emailed code." } else { "You are not signed in." }, if signed { button(text("Sign out").size(13).color(red())).padding([8, 16]).style(soft(false)).on_press(Message::SignOut).into() } else { act("Sign in", Message::Go(Screen::SignIn)) }),
+        (3, KEY, "Session", if signed { "Stays signed in on this computer for up to 30 days." } else { "You are not signed in." }, if signed { button(text("Sign out").size(13).color(red())).padding([8, 16]).style(soft(false)).on_press(Message::SignOut).into() } else { act("Sign in", Message::Go(Screen::SignIn)) }),
+        (3, KEY, "App lock", if !signed { "Sign in to set a PIN." } else if app.lock.enabled() { "Asks for your PIN at startup and after 10 idle minutes. Enter it to remove the lock." } else { "Optional PIN of 4 to 8 digits. It hides the window and does not encrypt anything." }, pin(app)),
         (3, ALERT, "Encryption", "Not built yet. Use made-up data only.", text("Off").size(13).color(amber()).into()),
         (3, KEY, "Server", "Sign out to change it.", text(&app.server).size(13).color(muted()).into()),
         (4, USER, "Team members", "Invite people and set roles.", act("Open members", Message::Go(Screen::Members))),

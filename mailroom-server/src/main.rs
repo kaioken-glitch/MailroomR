@@ -275,8 +275,12 @@ async fn verify(State(app): Shared, h: HeaderMap, Json(check): Json<Check>) -> R
     start_session(&db, w, &email)
 }
 
+/// How long a sign-in lasts. Signing out or losing access ends it sooner.
+const SESSION_SECONDS: i64 = 30 * 86_400;
+
 fn start_session(db: &Connection, w: &Workspace, email: &str) -> Reply<String> {
-    session_until(db, w, email, now() + 86_400)
+    db.execute("DELETE FROM sessions WHERE expires<=$1", params![now()]).map_err(broken)?;
+    session_until(db, w, email, now() + SESSION_SECONDS)
 }
 
 fn session_until(db: &Connection, w: &Workspace, email: &str, expires: i64) -> Reply<String> {

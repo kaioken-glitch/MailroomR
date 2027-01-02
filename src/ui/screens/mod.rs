@@ -1,3 +1,4 @@
+pub mod lock;
 pub mod compose;
 pub mod contracts;
 pub mod inbox;
